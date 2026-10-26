@@ -42,7 +42,9 @@ inconsistent conventions, and dead code are expected until cleanup is done.
 src/floquet_lindblad/
   solvers/      # model-agnostic numerics: cheb_ar.py (ChebAr), arnoldi_no_cheb.py
                 #   (ArnoldiLindblad), krylov_schur.py (KrylovSchurLindblad)
-  models/       # physical model builders: ats.py (3 frame variants + constants)
+  models/       # physical model builders: ats.py (3 frame variants + constants),
+                #   ats_caviar.py (high-order RWA via Caviar, CPU, not imported by models/),
+                #   polynomial.py (static Lindbladian from coefficients, for RWA models)
   pipeline/     # one sweep point end to end, per solver (imported by cluster workers):
                 #   krylov_schur.py (main), cheb_ar.py
   io.py         # JSON (de)serialization helpers for sweep results
@@ -52,7 +54,7 @@ notebooks/      # GPU notebooks, run on the cluster (not imported by src/ or scr
   sweeps/       #   parameter sweeps (Krylov-Schur); legacy_cheb_ar/ holds the ChebAr ones
   benchmarks/   #   solver/filter comparisons, written up in reports/
   solvers/      #   single-point runs of each solver
-tests/          # tests runnable off the cluster (test_krylov_schur_cpu.py)
+tests/          # tests runnable off the cluster (test_krylov_schur_cpu.py, test_ats_caviar.py)
 docs/           # reference docs per module/subsystem
 reports/        # benchmark write-ups
 results/        # untracked: local simulation outputs
@@ -99,5 +101,7 @@ Installable package: `pip install -e .` (that's what requirements.txt does).
 - `docs/models_ats.md` — the three frame variants of the ATS builder in
   `src/floquet_lindblad/models/ats.py` and the default experimental constants
   (single source of truth).
+- `docs/ats_caviar.md` — the Caviar high-order RWA of the ATS model
+  (`models/ats_caviar.py`), its mapping and conventions.
 - `docs/io.md` — the JSON (de)serialization helpers in `src/floquet_lindblad/io.py`
   and their round-trip caveats.
