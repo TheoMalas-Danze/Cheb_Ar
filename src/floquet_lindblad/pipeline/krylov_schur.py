@@ -52,6 +52,10 @@ def solve_point_ks(
     n_blocks_final=50,
     n_blocks_auto=False,
     rq_resolution=1e-5,
+    # ... lengthened while its residual is not small against its signal
+    rq_snr=10.0,
+    n_blocks_max=2000,
+    max_rq_extensions=3,
     # warm start
     x0=None,
     V_prev=None,
@@ -84,6 +88,17 @@ def solve_point_ks(
         to what gives ``1 - mu**n ~ rq_resolution``, capped at
         ``n_blocks_final`` (worth it when the gap grows along a sweep, as it
         does with ``eps_p``).
+    rq_snr, n_blocks_max, max_rq_extensions
+        Lengthening of the final block when it is too short to be read. The
+        signal is ``1 - Re mu**n`` (about ``n * rate * T``), the noise the
+        relative residual ``res_rel_n``, which stays roughly constant with
+        ``n``; the rate is biased by about ``noise / signal``. While
+        ``res_rel_n > signal / rq_snr``, the block is lengthened to what
+        should reach ``rq_snr`` (at least doubled, at most ``n_blocks_max``)
+        and the quotient recomputed, at most ``max_rq_extensions`` times.
+        ``rq_snr=None`` switches this off. Each attempt is in
+        ``rq_history``; ``rq_resolved`` says whether the last one met the
+        criterion.
     x0, V_prev : array, optional
         Warm start: the previous point's Ritz vector and the eigenbasis it is
         written in. The interaction-frame basis moves with ``eps_p``, so the
@@ -104,7 +119,12 @@ def solve_point_ks(
     -------
     dict
         Plain numpy / python only. Physics constants come from
-        ``floquet_lindblad.models.ats`` (single source of truth).
+        ``floquet_lindblad.models.ats`` (single source of truth). The main rate
+        is ``rate``: the Ritz rate (``rate_ritz``) when the Krylov phase
+        converged, which it does at the final tolerance, else the final
+        quotient's ``rate_bf`` (``rate_source`` says which). ``rate_bf`` stays
+        biased by about ``1 / rq_snr`` even when resolved; see
+        ``docs/krylov_schur.md`` §5.
     """
     import time
 
@@ -223,6 +243,35 @@ def solve_point_ks(
     res_n = solver.residual_check(
         x_ritz, n_blocks=n_blocks, rtol=rtol_final, atol=atol_final
     )
+
+    # --- lengthen the final block while its residual swamps its signal ------
+    # The rate is read off 1 - mu**n; its bias is about res_rel_n / (1 - mu**n)
+    # (seen in the detuned sweeps: 4x at alpha_sq = 6 with 50 blocks). The
+    # signal grows with n and the residual does not, so lengthen in proportion.
+    def rq_entry(r):
+        return {"n_blocks": int(r["n_blocks"]),
+                "signal": float(1 - complex(r["mu_RQ"]).real),
+                "res_rel": float(r["res_rel"]),
+                "rate_RQ": complex(py(r["rate_RQ"])).real}
+
+    def resolved(entry):
+        return rq_snr is None or entry["res_rel"] <= entry["signal"] / rq_snr
+
+    rq_history = [rq_entry(res_n)]
+    if rq_snr is not None:
+        for _ in range(max_rq_extensions):
+            last = rq_history[-1]
+            if resolved(last) or n_blocks >= n_blocks_max:
+                break
+            want = rq_snr * last["res_rel"] / max(last["signal"], 1e-300)
+            n_blocks = int(min(n_blocks_max, max(2 * n_blocks, np.ceil(n_blocks * want))))
+            log(f"-- final block too short (res {last['res_rel']:.1e} vs signal "
+                f"{last['signal']:.1e}): recomputing on {n_blocks} block(s)")
+            res_n = solver.residual_check(
+                x_ritz, n_blocks=n_blocks, rtol=rtol_final, atol=atol_final
+            )
+            rq_history.append(rq_entry(res_n))
+    rq_resolved = resolved(rq_history[-1])
     t_final = time.time() - t3
 
     # --- Fock weights, for the truncation check (lab frame, as in the other
@@ -257,8 +306,14 @@ def solve_point_ks(
         "res_rel_1": py(res_1["res_rel"]),
         "mu_RQ_n": py(res_n["mu_RQ"]),
         "rate_bf": py(res_n["rate_RQ"]),  # named as in `solve_point_cheb_ar`
+        # the main rate: the Ritz rate once the Krylov phase has converged at the
+        # final tolerance, else the final quotient's (see `rate_source`)
+        "rate": py(solver.rate_from_mu(out["mu"])) if out["converged"] else py(res_n["rate_RQ"]),
+        "rate_source": "ritz" if out["converged"] else "RQ",
         "res_rel_n": py(res_n["res_rel"]),
         "n_blocks_final": int(n_blocks),
+        "rq_history": rq_history,
+        "rq_resolved": bool(rq_resolved),
         "gap": gap,
         # cost
         "m": int(m),
@@ -285,7 +340,9 @@ def solve_point_ks(
             "rtol_loop": rtol_loop, "atol_loop": atol_loop,
             "rtol_final": rtol_final, "atol_final": atol_final,
             "n_blocks_final": n_blocks_final, "n_blocks_auto": n_blocks_auto,
-            "rq_resolution": rq_resolution, "seed": seed,
+            "rq_resolution": rq_resolution, "rq_snr": rq_snr,
+            "n_blocks_max": n_blocks_max, "max_rq_extensions": max_rq_extensions,
+            "seed": seed,
         },
         "timings_s": {
             "build": t_build,

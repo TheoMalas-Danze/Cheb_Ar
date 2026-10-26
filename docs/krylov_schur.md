@@ -179,6 +179,33 @@ sized for it (band 3 of the ladder above) covers the rest. The adaptation runs
 the other way — `n_blocks_final` is a cap, and the final block is shortened to
 whatever gives `1 - mu**n ~ rq_resolution` (1e-5 by default) as the gap opens.
 
+**Lengthening a final block that is too short** (`solve_point_ks`, on by
+default since 2026-10). The rate read off the final block is biased by about
+`res_rel_n / (1 - mu**n)`: the residual stays roughly constant with `n` while
+the signal grows like `n * rate * T`. The detuned `w_a` sweeps
+(`results/sweep_w_a_detuned_alpha*.json`, 20-50 blocks) had `rate_bf` above
+`rate_ritz` by 1.2x at `alpha_sq = 3` and 4x at `alpha_sq = 6` near the
+compensated point. The Caviar RWA model, run on 2000 blocks, matched those
+points' `rate_ritz` to 0.2% (`docs/ats_caviar.md`). So while `res_rel_n >
+signal / rq_snr` (`rq_snr = 10`), the block is lengthened in proportion (at
+least doubled, at most `n_blocks_max = 2000`) and the quotient recomputed, at
+most `max_rq_extensions = 3` times. Each attempt is recorded in `rq_history`,
+and `rq_resolved` flags whether the last one met the criterion; `rq_snr=None`
+restores the old behaviour. The cost is one extra `residual_check` per
+extension, i.e. up to `n_blocks_max` propagations for the slowest points.
+
+The rerun of those points (`notebooks/sweeps/rerun_w_a_detuned_rq.ipynb`,
+`results/rerun_w_a_detuned_rq.json`) brought the `alpha_sq = 6` bias from 4.1x
+down to 1.11x, at about 1500 blocks and 20 min per point. A resolved quotient
+still sits `~1 / rq_snr` (7-11 %) above the Ritz rate, and getting to 1 % would
+cost 10x longer blocks. So **the main rate is `rate`**: the Ritz rate
+`rate_ritz` when the Krylov phase converged (at the final tolerance, after the
+polishing phase), else `rate_bf`, with `rate_source` (`"ritz"` / `"RQ"`)
+saying which. The Ritz rates matched the Caviar RWA model, whose 2000-block
+quotients are well resolved, to ≤ 0.3 % at `alpha_sq` 2-6.
+`rate_bf` keeps its meaning (the final quotient) as a cross-check, and older
+result files have no `rate`.
+
 ## 6. CPU test
 
 ```
