@@ -28,18 +28,24 @@ def _ladder(n):
     return np.diag(np.sqrt(np.arange(1, n, dtype=float)), 1)
 
 
-def polynomial_matrix(terms, n_a, n_b):
+def polynomial_matrix(terms, n_a, n_b, memory_basis=None):
     """Dense ``(n_a n_b, n_a n_b)`` matrix of ``sum c a†^m a^n b†^p b^q``.
 
     ``terms`` maps (or lists pairs of) exponents ``(m, n, p, q)`` to
     coefficients. Mode ``a`` is the first tensor factor, as in
     ``ats._two_mode_operators``.
+
+    ``memory_basis`` (``(n_big, n_a)``, orthonormal columns) writes mode ``a``
+    in that basis instead of the Fock one: each ``a†^m a^n`` is built in the
+    ``n_big``-level Fock space and projected, ``P† a†^m a^n P`` (see
+    ``models.two_well``).
     """
     items = terms.items() if isinstance(terms, dict) else terms
-    a, b = _ladder(n_a), _ladder(n_b)
-    pow_a = [np.linalg.matrix_power(a, k) for k in range(n_a)]
+    n_fock_a = n_a if memory_basis is None else memory_basis.shape[0]
+    a, b = _ladder(n_fock_a), _ladder(n_b)
+    pow_a = [np.linalg.matrix_power(a, k) for k in range(n_fock_a)]
     pow_b = [np.linalg.matrix_power(b, k) for k in range(n_b)]
-    zero_a, zero_b = np.zeros((n_a, n_a)), np.zeros((n_b, n_b))
+    zero_a, zero_b = np.zeros((n_fock_a, n_fock_a)), np.zeros((n_b, n_b))
 
     def part(powers, zero, m, n):
         # a†^m a^n; any power at or above the dimension is the zero matrix
@@ -50,6 +56,8 @@ def polynomial_matrix(terms, n_a, n_b):
     M = np.zeros((n_a * n_b, n_a * n_b), dtype=complex)
     for (m, n, p, q), c in items:
         A, B = part(pow_a, zero_a, m, n), part(pow_b, zero_b, p, q)
+        if memory_basis is not None:
+            A = memory_basis.conj().T @ A @ memory_basis
         if c and A.any() and B.any():
             M += c * np.kron(A, B)
     return M
@@ -88,6 +96,11 @@ class PolynomialLindbladian:
     def __name__(self):  # `solve_point_ks` records `hamiltonian.__name__`
         return self.name
 
+    def _matrix(self, terms, n_a, n_b):
+        """The operator of ``terms`` at truncation ``(n_a, n_b)`` (overridden by
+        ``two_well.TwoWellPolynomialLindbladian`` to change the basis of ``a``)."""
+        return polynomial_matrix(terms, n_a, n_b)
+
     def __call__(self, *, n_a, n_b, alpha_sq, epsilon_p, n_periods=1, kappa_b=None):
         """The ``Lindbladian`` at truncation ``(n_a, n_b)``.
 
@@ -105,11 +118,11 @@ class PolynomialLindbladian:
                 raise ValueError(f"{key}={value} does not match the model's {self.params[key]}")
 
         dims = (n_a, n_b)
-        H = polynomial_matrix(self.terms, n_a, n_b)
+        H = self._matrix(self.terms, n_a, n_b)
         if not np.allclose(H, H.conj().T, rtol=0, atol=1e-12 * np.abs(H).max()):
             raise ValueError("Hamiltonian is not Hermitian")
         jump_ops = [
-            dq.asqarray(jnp.asarray(np.sqrt(rate) * polynomial_matrix(t, n_a, n_b)), dims=dims)
+            dq.asqarray(jnp.asarray(np.sqrt(rate) * self._matrix(t, n_a, n_b)), dims=dims)
             for rate, _, t in self.jumps
         ]
         # numbers only: the pipeline turns every params value into a float/complex

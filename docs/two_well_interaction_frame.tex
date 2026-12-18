@@ -1,0 +1,238 @@
+\begin{filecontents*}[overwrite]{two_well_interaction_frame.bib}
+@online{Dubovitskii2024,
+  author     = {Dubovitskii, Kirill S.},
+  title      = {Bit-flip errors in dissipative cat qubits: second-order perturbation theory},
+  year       = {2024},
+  eprint     = {2407.17299},
+  eprinttype = {arxiv},
+  eprintclass = {quant-ph},
+}
+@article{Chamberland2022,
+  author     = {Chamberland, Christopher and Noh, Kyungjoo and Arrangoiz-Arriola, Patricio and Campbell, Earl T. and Hann, Connor T. and Iverson, Joseph and Putterman, Harald and Bohdanowicz, Thomas C. and Flammia, Steven T. and Keller, Andrew and Refael, Gil and Preskill, John and Jiang, Liang and Safavi-Naeini, Amir H. and Painter, Oskar and Brandão, Fernando G. S. L.},
+  title      = {Building a Fault-Tolerant Quantum Computer Using Concatenated Cat Codes},
+  journaltitle = {PRX Quantum},
+  volume     = {3},
+  pages      = {010329},
+  year       = {2022},
+  doi        = {10.1103/PRXQuantum.3.010329},
+  eprint     = {2012.04108},
+  eprinttype = {arxiv},
+}
+\end{filecontents*}
+\documentclass[11pt]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{physics}
+% physics and siunitx both define \qty: quantities are written with \SI
+\usepackage{siunitx}
+\sisetup{print-unity-mantissa = false}
+\usepackage{booktabs}
+\usepackage[backend=biber, style=phys]{biblatex}
+\addbibresource{two_well_interaction_frame.bib}
+\usepackage{hyperref}
+
+\newcommand{\Sbare}{\mathcal{S}}
+\newcommand{\Sdressed}{\mathcal{S}'}
+\newcommand{\Hs}{H_{\mathrm{s}}}
+\newcommand{\Hd}{H_{\mathrm{d}}}
+
+\title{Full Floquet ATS bit-flip rate in a two-well subspace of the interaction frame}
+\author{Floquet-Lindblad notes}
+\date{28 October 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+The full Floquet ATS bit-flip rate is the leading non-trivial eigenvalue of the one-period propagator of the master equation.
+At large cat size the Fock truncation, hence the cost of each propagation step, grows quickly.
+This note describes a pipeline that keeps the exact interaction-frame dynamics of the current solver but propagates the state in a much smaller subspace: a two-well basis for the memory, tensored with the buffer Fock basis, optionally dressed by the non-resonant part of the Josephson coupling.
+Each step is motivated, and the validation plan is given.
+\end{abstract}
+
+\section{Goal and cost model}
+\label{sec:goal}
+
+The bit-flip rate is extracted from the Floquet map $\Phi_T$ over one drive period $T$: if $\mu$ is its leading eigenvalue on the traceless subspace, then $\Gamma = -\ln(\mu)/T$.
+The Krylov--Schur solver obtains $\mu$ from repeated applications of $\Phi_T$, so the wall-clock time of one point is
+\begin{equation}
+  t_{\text{point}} \approx N_{\text{prop}} \times N_{\text{steps}} \times c(d),
+  \label{eq:cost}
+\end{equation}
+with $N_{\text{prop}}$ the number of one-period propagations, $N_{\text{steps}}$ the integrator steps per period, and $c(d)$ the cost of one step for a Hilbert space of dimension $d = n_a n_b$.
+The existing runs give $c(d) \propto d^{2.2}$ approximately ($\SI{0.09}{\second}$ per period at $d = 300$, $\SI{0.35}{\second}$ at $d = 560$).
+
+\begin{table}[h]
+  \centering
+  \begin{tabular}{cccccc}
+    \toprule
+    $\abs{\alpha}^2$ & $n_a \times n_b$ & Krylov propagations & final-quotient periods & time per period & total \\
+    \midrule
+    4 & $35 \times 16$ & $\approx 500$ & 50 & \SI{0.3}{\second} & \SI{170}{\second} \\
+    5 & $35 \times 16$ & $\approx 450$ & 431 & \SI{0.34}{\second} & \SI{300}{\second} \\
+    6 & $35 \times 16$ & $\approx 450$ & \num{2640} & \SI{0.39}{\second} & \SI{1200}{\second} \\
+    \bottomrule
+  \end{tabular}
+  \caption{Cost breakdown of the full-ATS runs (\texttt{rerun\_w\_a\_detuned\_rq.json}).}
+  \label{tab:cost}
+\end{table}
+
+This note addresses $c(d)$, by reducing $d$.
+The other two factors are separate issues: at $\abs{\alpha}^2 = 6$, 90\% of the time goes into the final Rayleigh-quotient cross-check ($N_{\text{prop}}$), and beyond $\abs{\alpha}^2 \approx 9$ the per-period gap $1 - \mu \approx \Gamma T$ falls below the integrator tolerance, which no basis change can cure.
+
+\section{Model}
+\label{sec:model}
+
+The lab-frame Hamiltonian is $H(t) = \Hs + \Hd(t)$, with
+\begin{align}
+  \Hs &= \omega_a a^\dagger a + \omega_b b^\dagger b - 2 E_J \sin(\epsilon_p) \left[\sin(\hat\varphi) - \hat\varphi\right],
+  &
+  \hat\varphi &= \varphi_a (a + a^\dagger) + \varphi_b (b + b^\dagger),
+  \label{eq:Hs}
+  \\
+  \Hd(t) &= \epsilon_d \cos(\omega_d t) (b + b^\dagger),
+  &
+  L_1 &= \sqrt{\kappa_1}\, a, \quad L_2 = \sqrt{\kappa_b}\, b,
+  \label{eq:Hd}
+\end{align}
+and $\omega_d = 2\Omega$, $T = 2\pi/\Omega$.
+The memory and buffer frequencies are close to $\Omega$ and $2\Omega$, so the exchange $g (a^2 b^\dagger + a^{\dagger 2} b)$ contained in the sine is resonant.
+
+\section{Step 1: interaction frame of the static Hamiltonian}
+\label{sec:frame}
+
+This is the current solver.
+$\Hs$ is diagonalised once in a large Fock space of dimension $N$, $\Hs = V \Lambda V^\dagger$, and every operator is moved to its interaction frame,
+\begin{equation}
+  \tilde O(t) = e^{i \Hs t} O e^{-i \Hs t},
+  \qquad
+  \left[V^\dagger \tilde O(t) V\right]_{ij} = \bar O_{ij}\, e^{i \Delta_{ij} t},
+  \qquad
+  \Delta_{ij} = \lambda_i - \lambda_j.
+  \label{eq:frame}
+\end{equation}
+The interaction-picture state $\rho_I(t) = e^{i\Hs t} \rho(t) e^{-i\Hs t}$ evolves under $\tilde H_d(t)$ and the dissipators of $\tilde L_\ell(t)$ only, and the Floquet map is
+\begin{equation}
+  \Phi_T = \mathcal{U}_T \circ \mathcal{E}_T,
+  \qquad
+  \mathcal{U}_T(\rho) = e^{-i \Hs T} \rho\, e^{i \Hs T},
+  \label{eq:floquet}
+\end{equation}
+with $\mathcal{E}_T$ the interaction-picture propagation over one period.
+
+\emph{Motivation.}
+The large, fast part of the dynamics ($\Hs$, sine included) is treated exactly and never integrated, and no matrix function of a time-dependent operator is evaluated during the propagation.
+In this frame only the drive and the dissipation act, so $\rho_I$ is nearly static over a period: this is what makes a fixed subspace possible.
+
+\section{Step 2: the two-well subspace}
+\label{sec:twowell}
+
+The memory is described by the lowest $M$ eigenvectors ($M/2$ per photon-number parity) of the auxiliary Kerr operator of~\cite{Dubovitskii2024},
+\begin{equation}
+  K = \left(a^{\dagger 2} - \beta^{*2}\right) \left(a^2 - \beta^2\right),
+  \qquad
+  \beta^2 = -\frac{\epsilon_d}{2 g},
+  \label{eq:K}
+\end{equation}
+diagonalised in a large Fock space, and the buffer by its $n_b$ lowest Fock states:
+$\Sbare = \operatorname{span}\{\ket{\chi_l} \otimes \ket{n}\}$, of dimension $k = M n_b$.
+
+\emph{Motivation.}
+The kernel of $K$ is exactly the cat manifold $\operatorname{span}\{\ket{\beta}, \ket{-\beta}\}$, and $K$ orders the other states by how fast two-photon dissipation removes them, which sets their amplitude in the slow eigenvector.
+Unlike the shifted Fock basis~\cite{Chamberland2022}, the basis is orthonormal and contains the states between the wells, so the inter-well matrix elements of order $e^{-2\abs{\beta}^2}$ that carry the bit-flip are kept exactly.
+On the static RWA model, $M = 22$ reproduced the Fock rate ($n_a = 35$ to $38$) to the solver resolution up to $\abs{\alpha}^2 = 7$, with a weight on the last basis states that tracked the error.
+
+\section{Step 3: dressing by the non-resonant Josephson coupling}
+\label{sec:dressing}
+
+The subspace is mapped by a near-identity unitary, $\Sdressed = W \Sbare$, with $W = e^{-iG}$ the Schrieffer--Wolff transformation that removes the non-resonant terms of the sine coupling in~\eqref{eq:Hs} (the generator already computed by Caviar for the dressed dissipators).
+
+\emph{Motivation.}
+The physical cat is the dressed one, so $\Sdressed$ should hold the state with fewer basis states than $\Sbare$.
+The eigenbasis $V$ of $\Hs$ cannot play this role: the manifolds of fixed $n_a + 2 n_b$ are degenerate under the linear part of $\Hs$ and fully hybridised by the resonant exchange, so $\ket{\beta} \otimes \ket{0}$ is not close to any eigenstate of $\Hs$.
+The resonant exchange belongs to the frame of Step~1, where it is slow.
+Step~3 is optional: $W = 1$ is also correct, possibly with more states.
+
+\section{Step 4: Galerkin projection in the interaction frame}
+\label{sec:projection}
+
+Let $Q$ be the $N \times k$ isometry whose columns are the basis of $\Sdressed$ in the large Fock space.
+The state is written $\rho_I(t) \approx Q\, r(t)\, Q^\dagger$, and the $k \times k$ matrix $r$ evolves as
+\begin{equation}
+  \dot r = -i \comm{h(t)}{r} + \sum_\ell \left( j_\ell r j_\ell^\dagger - \frac{1}{2} \acomm{j_\ell^\dagger j_\ell}{r} \right),
+  \qquad
+  h(t) = Q^\dagger \tilde H_d(t) Q,
+  \quad
+  j_\ell(t) = Q^\dagger \tilde L_\ell(t) Q.
+  \label{eq:galerkin}
+\end{equation}
+The end-of-period map becomes $u = Q^\dagger e^{-i\Hs T} Q$, applied as $r \mapsto u\, r\, u^\dagger$.
+
+\emph{Motivation.}
+The frame change is exact and the projection comes after it; projecting $\Hs$ first and diagonalising inside the subspace would be wrong, because a fixed subspace cannot follow the rotation of the cat in the lab frame.
+The dissipator is built from $j_\ell^\dagger j_\ell$, not from $Q^\dagger \tilde L_\ell^\dagger \tilde L_\ell Q$, so that~\eqref{eq:galerkin} is a Lindbladian (completely positive and trace-preserving).
+Since $\Omega T = 2\pi$, $e^{-i\Hs T}$ is close to the identity times the slow exchange evolution, so $u$ is close to unitary when the subspace is converged; $\norm{u^\dagger u - 1}$ is recorded as a diagnostic.
+
+\section{Step 5: representation of the time dependence}
+\label{sec:chebyshev}
+
+The integrator evaluates $h(t)$ and $j_\ell(t)$ at every step.
+In the Fock basis this is cheap, because the time dependence of~\eqref{eq:frame} is an element-wise phase.
+After projection it is not:
+\begin{equation}
+  h(t) = Q^\dagger V\, D(t)\, \bar H_d\, D(t)^\dagger\, V^\dagger Q,
+  \qquad
+  D(t) = \operatorname{diag}\left(e^{i \lambda_i t}\right),
+  \label{eq:projected_time}
+\end{equation}
+and since $\Sdressed$ is not aligned with the eigenbasis of $\Hs$, evaluating~\eqref{eq:projected_time} directly costs about $k N^2$ per step, more than a step of the full Fock propagation.
+
+Each operator is therefore written as a sum of precomputed $k \times k$ matrices with scalar time-dependent coefficients,
+\begin{equation}
+  h(t) \approx \sum_{p=0}^{P-1} T_p\!\left(\frac{2t}{T} - 1\right)\, h_p,
+  \label{eq:chebyshev}
+\end{equation}
+with $T_p$ the Chebyshev polynomials.
+The $h_p$ are obtained once, from~\eqref{eq:projected_time} evaluated at the $P$ Chebyshev nodes of $[0, T]$ (cost $P k N^2$, off-line); at run time the sum costs $P k^2$, small next to the $k^3$ of the propagation.
+The same is done for $j_\ell(t)$ and for $j_\ell^\dagger j_\ell(t)$.
+
+\emph{Motivation.}
+This step is not physics, it is what keeps the cost per step at $k^3$ instead of $k N^2$.
+It is exact up to the interpolation error because every block runs over the same interval $[0, T]$.
+The phases $\Delta_{ij} T$ of the pairs that contribute are about $4\pi$ plus slow shifts, so $P \approx 40$ reaches $10^{-14}$; factoring out the dominant harmonic ($e^{-2i\Omega t}$ for $b$, $e^{-i\Omega t}$ for $a$) would lower $P$ but is not needed.
+
+\section{Step 6: Floquet eigenproblem in the subspace}
+\label{sec:solver}
+
+The Krylov--Schur solver runs unchanged on traceless Hermitian $k \times k$ matrices $r$, with the projected Floquet map $\Phi_T^{\Sdressed} = \mathcal{U}^{\Sdressed} \circ \mathcal{E}_T^{\Sdressed}$ of~\eqref{eq:floquet} and~\eqref{eq:galerkin}.
+The rate is the Ritz value, as in the current pipeline.
+
+\section{Validation}
+\label{sec:validation}
+
+\begin{enumerate}
+  \item \emph{Full subspace.}
+  With $Q$ the identity on the Fock truncation, the pipeline must reproduce the current interaction-frame propagator up to the interpolation error of~\eqref{eq:chebyshev}; this is checked off the cluster on a small truncation.
+  \item \emph{Convergence in $M$.}
+  A scan $M = 14$ to $30$, bare ($W = 1$) and dressed, against the existing full-ATS Fock rates at $\abs{\alpha}^2 = 4$ to $6$, monitoring the weight on the last basis states and $\norm{u^\dagger u - 1}$.
+  \item \emph{Cost.}
+  Steps per period and time per step against the current solver, to confirm that $N_{\text{steps}}$ is unchanged and $c(d)$ follows $k$.
+\end{enumerate}
+
+\section{Expected gain and limits}
+\label{sec:gain}
+
+With $N_{\text{steps}}$ unchanged, the gain is $c(560)/c(k)$: about $3$ for $k = 22 \times 16$, about $8$ for $k = 22 \times 10$, and more at larger cat size, where the Fock truncation grows faster than $M$.
+At $k \lesssim 250$ a single GPU is under-used and the cost per step stops decreasing; batching several Krylov vectors or several parameter points then recovers the throughput.
+
+Two limits are outside the scope of this pipeline.
+The final Rayleigh-quotient cross-check dominates $N_{\text{prop}}$ at $\abs{\alpha}^2 \ge 5$ (\autoref{tab:cost}), and the per-period gap reaches the floating-point resolution of the integrator around $\abs{\alpha}^2 \approx 9$ to $10$.
+A joint memory-buffer compression of $\Sbare$ (lowest eigenvectors of the no-jump generator) was tested on the static model and rejected: it missed the bit-flip-path states that the left eigenvector needs, and its truncation diagnostic did not track the error.
+
+\printbibliography
+
+\end{document}
