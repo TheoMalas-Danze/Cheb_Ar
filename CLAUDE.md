@@ -44,7 +44,9 @@ src/floquet_lindblad/
                 #   (ArnoldiLindblad), krylov_schur.py (KrylovSchurLindblad)
   models/       # physical model builders: ats.py (3 frame variants + constants),
                 #   ats_caviar.py (high-order RWA via Caviar, CPU, not imported by models/),
-                #   polynomial.py (static Lindbladian from coefficients, for RWA models)
+                #   polynomial.py (static Lindbladian from coefficients, for RWA models),
+                #   two_well.py (memory in the two-well basis of (a†²-β*²)(a²-β²), and the joint
+                #   memory-buffer basis of G†G, docs/two_well.md)
   pipeline/     # one sweep point end to end, per solver (imported by cluster workers):
                 #   krylov_schur.py (main), cheb_ar.py
   io.py         # JSON (de)serialization helpers for sweep results
@@ -103,5 +105,8 @@ Installable package: `pip install -e .` (that's what requirements.txt does).
   (single source of truth).
 - `docs/ats_caviar.md` — the Caviar high-order RWA of the ATS model
   (`models/ats_caviar.py`), its mapping and conventions.
+- `docs/fm_kerr.md` — single-mode FM-driven Kerr resonator: Krylov-Schur on a
+  quasi-periodic Lindbladian via a frame that makes it periodic (`models/fm_kerr.py`,
+  `pipeline/fm_kerr.py`, CPU test `tests/test_fm_kerr_cpu.py`).
 - `docs/io.md` — the JSON (de)serialization helpers in `src/floquet_lindblad/io.py`
   and their round-trip caveats.
