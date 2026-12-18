@@ -6,6 +6,13 @@
 - :mod:`~floquet_lindblad.pipeline.cheb_ar` — the Chebyshev-filtered
   ``ChebAr`` pipeline (:func:`solve_point_cheb_ar`), kept as a secondary
   method and a cross-check.
+- :mod:`~floquet_lindblad.pipeline.steady_state` — the Floquet steady state
+  (:func:`solve_steady_state_ks`), a task run after a rate run at the same
+  point, from its bit-flip Ritz vector (``docs/steady_state_deflation.md``).
+- :mod:`~floquet_lindblad.pipeline.satellite` — the metastable satellites of
+  the HHB closure in the quantum model: propagation from a closure state
+  (:func:`propagate_state_ks`) and the slowest eigenpairs beyond the bit flip
+  (:func:`slow_modes_ks`).
 
 Both share the calling contract (sweep coordinates, ``x0`` / ``V_prev`` warm
 start, ``want_x_ritz`` / ``want_V``) and return plain numpy / python, so
@@ -25,12 +32,34 @@ from floquet_lindblad.pipeline.cheb_ar import (
 )
 from floquet_lindblad.pipeline.common import error_entry
 from floquet_lindblad.pipeline.krylov_schur import solve_point_ks, solve_point_ks_safe
+from floquet_lindblad.pipeline.satellite import (
+    gaussian_state,
+    gaussian_state_two_mode,
+    propagate_state_ks,
+    propagate_state_ks_safe,
+    slow_modes_ks,
+    slow_modes_ks_safe,
+)
+from floquet_lindblad.pipeline.steady_state import (
+    solve_steady_state_ks,
+    solve_steady_state_ks_safe,
+    steady_state_kwargs,
+)
 
 __all__ = [
     "error_entry",
     "escalating_setup",
+    "gaussian_state",
+    "gaussian_state_two_mode",
+    "propagate_state_ks",
+    "propagate_state_ks_safe",
     "solve_point_cheb_ar",
     "solve_point_cheb_ar_safe",
     "solve_point_ks",
     "solve_point_ks_safe",
+    "solve_steady_state_ks",
+    "slow_modes_ks",
+    "slow_modes_ks_safe",
+    "solve_steady_state_ks_safe",
+    "steady_state_kwargs",
 ]
