@@ -1,0 +1,400 @@
+\documentclass[11pt]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{physics}
+% physics and siunitx both define \qty: quantities are written with \SI
+\usepackage{siunitx}
+\sisetup{print-unity-mantissa = false}
+\usepackage{booktabs}
+\usepackage{hyperref}
+
+\newcommand{\Hs}{H_{\mathrm{s}}}
+\newcommand{\HF}{H_{F}}
+\newcommand{\Hd}{H_{\mathrm{d}}}
+\newcommand{\HR}{H_{\mathrm{R}}}
+\newcommand{\Nres}{N_{0}}
+\newcommand{\Kept}{\mathcal{K}}
+\newcommand{\Skept}{\mathcal{S}_{\Kept}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{Bit-flip rate in a pruned eigenbasis of the $\HF$ frame}
+\author{Floquet-Lindblad notes}
+\date{2 November 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+The full Floquet ATS bit-flip rate is the slowest non-trivial eigenvalue of the one-period Floquet map of the master equation.
+This note describes how it is computed now, and why.
+Four things differ from a naive computation in a hand-sized Fock box.
+The state is propagated in the interaction frame of the static Hamiltonian without its resonant two-photon exchange, $\HF$.
+Only a staircase-shaped subset of the eigenvectors of $\HF$ is kept, picked from a larger Fock pool.
+A rate is accepted only after it passes checks on the basis and on the pool.
+And the parameter grid is filled cell to neighbour, each cell seeded by the staircase of a finished one.
+The code is \code{models/ats.py} (\code{\_interaction\_frame\_ops}, \code{integrate\_resonant}, \code{keep\_staircase}), \code{models/staircase.py}, \code{pipeline/pruned.py}, and the front coordinators of \code{notebooks/sweeps/front\_*.ipynb}.
+\end{abstract}
+
+\section{Model, rate, and what differs from a naive computation}
+\label{sec:model}
+
+The lab-frame Hamiltonian is $H(t) = \Hs + \Hd(t)$, with
+\begin{align}
+  \Hs &= \omega_a a^\dagger a + \omega_b b^\dagger b - 2 E_J \sin(\epsilon_p)\, N,
+  &
+  N &= \sin(\hat\varphi) - \hat\varphi,
+  \quad
+  \hat\varphi = \varphi_a (a + a^\dagger) + \varphi_b (b + b^\dagger),
+  \label{eq:Hs}
+  \\
+  \Hd(t) &= \epsilon_d \cos(\omega_d t) (b + b^\dagger),
+  &
+  L_1 &= \sqrt{\kappa_1}\, a,
+  \quad
+  L_2 = \sqrt{\kappa_b}\, b,
+  \label{eq:Hd}
+\end{align}
+with $\omega_b = \omega_d = 2 \omega_a$ and the period $T = 2\pi / \omega_a$.
+If $\Phi_T$ is the map that propagates the master equation over one period and $\mu$ its slowest non-trivial eigenvalue, the bit-flip rate is
+\begin{equation}
+  \Gamma = -\frac{\ln \abs{\mu}}{T}.
+  \label{eq:rate}
+\end{equation}
+The Krylov--Schur solver iterates $\Phi_T$ one period at a time and returns $\mu$ as a Ritz value; the Ritz rate is cross-checked by a Rayleigh quotient on a long block at tight tolerance (\code{docs/krylov\_schur.md}).
+
+A naive computation would propagate the lab-frame master equation in a Fock box sized by hand.
+Four things differ:
+\begin{enumerate}
+  \item the frame, $\HF$ instead of the lab frame or the full static Hamiltonian (\autoref{sec:frame});
+  \item the basis, a pruned subset of the eigenvectors of $\HF$ instead of a Fock box (\autoref{sec:basis});
+  \item the acceptance, a series of rate checks on the basis and on the pool (\autoref{sec:checks});
+  \item the grid, filled cell to neighbour instead of from independent starts (\autoref{sec:front}).
+\end{enumerate}
+
+\section{Change of frame}
+\label{sec:frame}
+
+\subsection{Interaction frame of a static operator}
+
+Let $F$ be any static Hermitian operator, split the Hamiltonian as $H(t) = F + \HR(t)$, and diagonalise $F = V \Lambda V^\dagger$ once.
+In the interaction frame of $F$, $\rho_I(t) = e^{iFt} \rho(t) e^{-iFt}$ evolves under the rotated operators
+\begin{equation}
+  \tilde O(t) = e^{iFt} O e^{-iFt},
+  \qquad
+  \left[V^\dagger \tilde O(t) V\right]_{ij} = \bar O_{ij}\, e^{i \Delta_{ij} t},
+  \qquad
+  \bar O = V^\dagger O V,
+  \quad
+  \Delta_{ij} = \lambda_i - \lambda_j,
+  \label{eq:rotation}
+\end{equation}
+for $O \in \{\HR, L_1, L_2\}$:
+\begin{equation}
+  \dot\rho_I = -i \comm{\tilde H_{\mathrm{R}}(t)}{\rho_I} + \sum_\ell \left( \tilde L_\ell \rho_I \tilde L_\ell^\dagger - \frac{1}{2} \acomm{\tilde L_\ell^\dagger \tilde L_\ell}{\rho_I} \right).
+  \label{eq:interaction}
+\end{equation}
+In the eigenbasis of $F$ the fast oscillations of $F$ become an element-wise phase on fixed matrices, built once and never integrated.
+The Floquet map is the propagation $\mathcal{E}_T$ of~\eqref{eq:interaction} over one period, followed by the frame rotation, applied exactly:
+\begin{equation}
+  \Phi_T = \mathcal{U}_T \circ \mathcal{E}_T,
+  \qquad
+  \mathcal{U}_T(r) = e^{-i \Lambda T}\, r\, e^{i \Lambda T},
+  \label{eq:floquet}
+\end{equation}
+which is the \code{output\_phase} $e^{-i\lambda_j T}$ applied to rows and columns.
+For every choice of $F$ this is an exact rewriting: $\Phi_T$ is unitarily equivalent to the lab-frame map, and only the part of $H$ that the integrator sees changes.
+The choice of $F$ matters for two things: how fast $\tilde H_{\mathrm{R}}(t)$ varies, which sets the integrator steps, and, once the basis is pruned, which subsets of the eigenbasis of $F$ hold the slow eigenvector.
+
+\subsection{The frame \texorpdfstring{$\HF$}{H\_F}: the static Hamiltonian minus the resonant exchange}
+
+The linear part of $\Hs$ is degenerate on the manifolds of fixed excitation number
+\begin{equation}
+  E = n_a + 2 n_b,
+  \label{eq:manifold}
+\end{equation}
+because $\omega_b = 2 \omega_a$.
+The resonant part $\Nres$ of the nonlinearity is the part of $N$ that stays inside these manifolds:
+\begin{equation}
+  \mel{n_a, n_b}{\Nres}{n_a', n_b'} = \mel{n_a, n_b}{N}{n_a', n_b'}\, \delta_{E, E'}.
+  \label{eq:N0}
+\end{equation}
+It is the two-photon exchange $a^2 b^\dagger + a^{\dagger 2} b$ with its photon-number dressing ($a^\dagger a^3 b^\dagger$, $a^2 b^{\dagger 2} b$, \dots) and the higher exchanges such as $a^6 b^{\dagger 3}$.
+Since $N$ contains odd powers of $\hat\varphi$ only, a term that changes $n_a$ by $\delta_a$ and $n_b$ by $\delta_b$ has $\delta_a + \delta_b$ odd, so $\delta_a = -2\delta_b$ forces $\delta_b \neq 0$: $\Nres$ has no diagonal.
+The frame is
+\begin{equation}
+  \HF = \Hs + 2 E_J \sin(\epsilon_p)\, \Nres = \omega_a a^\dagger a + \omega_b b^\dagger b - 2 E_J \sin(\epsilon_p) \left( N - \Nres \right),
+  \label{eq:HF}
+\end{equation}
+and the exchange is integrated with the drive, $\HR(t) = \Hd(t) - 2 E_J \sin(\epsilon_p)\, \Nres$ (\code{integrate\_resonant=True}, builder \code{interaction\_split}).
+The split is exact: on a $6 \times 3$ truncation the Floquet maps of the $\Hs$ and $\HF$ frames agree to \num{3e-14} (\code{tests/test\_frame\_split.py}).
+
+The integrator (Dopri8) only handles the drive, the resonant exchange and the dissipation.
+These act on the slow time scales of the cat, apart from the counter-rotating part of the drive, so the integrator takes much larger steps than in the lab frame, where it would have to follow $\omega_a$, $\omega_b$ and the nonlinearity.
+
+\subsection{Why the exchange has to leave the frame}
+
+In the $\Hs$ frame, the exchange is diagonalised exactly together with the linear part.
+Inside each manifold~\eqref{eq:manifold} the unperturbed splitting is zero and the exchange couples the states at first order, so the eigenvectors of $\Hs$ are fully hybridised superpositions of $\ket{E, 0}, \ket{E-2, 1}, \ket{E-4, 2}, \dots$, the polaritons of the two-for-one photon exchange.
+A Fock state $\ket{n_a, 0}$, and hence the cat with the buffer close to vacuum, has weight on eigenvectors whose dominant Fock labels carry every buffer number up to $E/2$.
+There is then no small subset of the eigenbasis, organised by buffer number, that holds the slow eigenvector.
+
+In the $\HF$ frame, the eigenvectors are Fock states dressed only by the non-resonant terms, which connect states whose energies differ by at least $\omega_a$.
+Their mixing is perturbative, of order $g/\omega_a$ with $g = E_J \sin(\epsilon_p) \varphi_a^2 \varphi_b$: about \num{2e-3} at $\epsilon_p = 0.1$ and \num{2e-2} at $\epsilon_p = 1.1$.
+Each eigenvector then has a meaningful dominant label $(n_a, n_b)$, and since the buffer is strongly damped, the slow eigenvector lives on the eigenvectors with low buffer labels.
+The mixing is not zero: second-order processes through the non-resonant terms still couple the states of a manifold, against splittings of the same order (Kerr and cross-Kerr shifts), and this residual mixing grows with $\epsilon_p$.
+
+The physics agrees with this choice.
+The exchange is not a fast term: together with the buffer loss $\kappa_b$ and the drive it \emph{is} the two-photon dissipation, $\kappa_2 = 4 g^2 / \kappa_b$ after adiabatic elimination of the buffer, and it acts on the same slow time scale as the rest of the integrated dynamics.
+In the $\HF$ frame its matrix elements rotate at the $\Delta_{ij}$ between states of the same manifold, which are only the slow shifts.
+A side benefit is that $\HF$ does not depend on the cat size (the drive is integrated), so along $\abs{\alpha}^2$ the eigenbasis is fixed; it does depend on $\epsilon_p$.
+The price is that the integrator now carries $\Nres$: the unpruned $35 \times 16$ run at $\abs{\alpha}^2 = 6$ took \SI{303}{\second} in the $\HF$ frame against \SI{218}{\second} in the $\Hs$ frame, which pruning wins back many times over (\autoref{sec:cost}).
+
+\autoref{tab:frames} compares the two frames on the same point ($\abs{\alpha}^2 = 6$, $\epsilon_p = 0.1$, $35 \times 16$ Fock states, \code{fock\_static\_xritz\_a6} and \code{fock\_split\_xritz\_a6}).
+The purity of an eigenvector is its largest Fock weight $\max_x \abs{V_{xj}}^2$.
+The staircase is the smallest one (\autoref{sec:staircase}) that drops less than $\varepsilon / 35$ of the Ritz-vector weight per memory row of the pool.
+The two unpruned Ritz rates agree within the solver resolution, as they must: \num{1.1693e-8} and \num{1.1680e-8} for a resolution of about \num{3e-3}.
+
+\begin{table}[h]
+  \centering
+  \begin{tabular}{lcccc}
+    \toprule
+    frame & label purity, median (min) & staircase, $\varepsilon = 10^{-11}$ & staircase, $\varepsilon = 10^{-13}$ & highest $n_b$ kept \\
+    \midrule
+    $\Hs$ & 0.18 (0.10) & 235 & 283 & 16 (pool edge) \\
+    $\HF$ & 0.67 (0.19) & 166 & 245 & 11 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Eigenvectors of the two frames and the size of the staircase that holds the slow eigenvector, of 560 eigenvectors in total.}
+  \label{tab:frames}
+\end{table}
+
+In the $\Hs$ frame the low memory rows need every buffer level of the pool, which is the hybridisation of~\eqref{eq:manifold} seen through the labels: the subset is larger, and it is not even contained in the pool.
+
+\section{Optimised basis}
+\label{sec:basis}
+
+\subsection{The pool}
+\label{sec:pool}
+
+$\HF$ is built and diagonalised in a Fock truncation $N_a \times N_b$, the \emph{pool}, of dimension $N = N_a N_b$ (\code{numpy.linalg.eigh}, once per run).
+Each eigenvector $v_j$ (column $j$ of $V$) is labelled by its dominant Fock state,
+\begin{equation}
+  (n_a, n_b)_j = \arg\max_{(n_a, n_b)} \abs{\braket{n_a, n_b}{v_j}}^2.
+  \label{eq:label}
+\end{equation}
+Labels need not be unique; every rule below acts on labels, so eigenvectors that share a label are kept or dropped together.
+
+The pool is not the basis the state lives in, only a reservoir the eigenvectors are picked from, so it can be large (up to about $79 \times 52$ in the current grid).
+The cost of a run follows the number $k$ of kept eigenvectors, about 450 to \num{1400} on the grid, not $N$.
+The pool must still be large enough, for two reasons.
+The kept eigenvectors must lie well inside it.
+And the pool truncation distorts the eigenvectors near its edge, since $\sin(\hat\varphi)$ of a truncated $\hat\varphi$ is not the truncation of $\sin(\hat\varphi)$; this distortion can move which eigenvectors are labelled low and change the rate even when the slow eigenvector has negligible weight near the edge (\autoref{sec:poolcheck}).
+
+\subsection{Pruning, and why \texorpdfstring{$\HF$}{H\_F} must be diagonal in the propagation basis}
+\label{sec:prune}
+
+Let $\Kept$ be the kept set of eigenvectors, $k = \abs{\Kept}$, $V_\Kept$ the $N \times k$ matrix of their columns, $P = V_\Kept V_\Kept^\dagger$ the projector on $\Skept = \operatorname{span}\{v_j\}_{j \in \Kept}$, and $\Lambda_\Kept$ their eigenvalues.
+The state is written $\rho_I(t) = V_\Kept\, r(t)\, V_\Kept^\dagger$ with $r$ a $k \times k$ matrix, and~\eqref{eq:interaction} is projected on $\Skept$ (Galerkin):
+\begin{equation}
+  \dot r = -i \comm{h(t)}{r} + \sum_\ell \left( j_\ell r j_\ell^\dagger - \frac{1}{2} \acomm{j_\ell^\dagger j_\ell}{r} \right),
+  \qquad
+  h_{ij}(t) = \bar H_{\mathrm{R}, ij}(t)\, e^{i \Delta_{ij} t},
+  \quad
+  j_{\ell, ij}(t) = \bar L_{\ell, ij}\, e^{i \Delta_{ij} t},
+  \quad
+  i, j \in \Kept.
+  \label{eq:pruned}
+\end{equation}
+The end-of-period map is $r \mapsto e^{-i\Lambda_\Kept T}\, r\, e^{i\Lambda_\Kept T}$.
+
+Everything in~\eqref{eq:pruned} relies on $\comm{\HF}{P} = 0$, that is, on $\HF$ being diagonal in the basis the state is propagated in.
+
+\begin{enumerate}
+  \item \emph{The time dependence stays an element-wise phase.}
+  Since $P$ commutes with $e^{i\HF t}$, $P \tilde O(t) P = e^{i\HF t} (P O P) e^{-i\HF t}$: the projected operators are fixed $k \times k$ matrices times the phases $e^{i\Delta_{ij} t}$, evaluated in $O(k^2)$ per integrator step and built once.
+  Compare with any other $k$-dimensional subspace, with orthonormal basis the columns of an $N \times k$ matrix $Q$, that is not spanned by eigenvectors of the frame.
+  There $Q^\dagger \tilde O(t) Q = Q^\dagger V D(t) \bar O D(t)^\dagger V^\dagger Q$, with $D(t) = \operatorname{diag}(e^{i\lambda t})$, is no longer a phase on fixed matrices: evaluated directly it costs about $k N^2$ per step, more than a step of the unpruned propagation, and avoiding that cost would need an extra approximation of the time dependence (an expansion on a time grid, for instance).
+  \item \emph{The frame rotation is exact in the subspace.}
+  $e^{-i\HF T}$ maps $\Skept$ onto itself, so $\mathcal{U}_T$ restricted to $\Skept$ is the unitary phase $e^{-i\Lambda_\Kept T}$, with no leakage.
+  For a non-invariant subspace, $u = Q^\dagger e^{-i\HF T} Q$ is not unitary, and the leakage out of the subspace at every period is an error of its own.
+  \item \emph{The approximation is a projection of the full model on a fixed subspace.}
+  Because $\Skept$ is invariant under $\HF$, it is the same subspace in the lab frame and in the interaction frame at every time.
+  So~\eqref{eq:pruned} is the Galerkin projection of the full Lindbladian on the fixed subspace $\Skept$, in which the frame part $\HF$ is kept exactly; the only approximation is that the couplings out of $\Skept$ through the drive, the exchange $\Nres$ and the jumps are dropped.
+\end{enumerate}
+
+Two details of the code keep~\eqref{eq:pruned} a genuine Lindbladian.
+The dissipator uses $j_\ell^\dagger j_\ell$ built from the restricted jumps, not $P \tilde L_\ell^\dagger \tilde L_\ell P$, so the reduced equation is completely positive and trace-preserving in $\Skept$ (checked in \code{tests/test\_frame\_split.py}).
+And $V_\Kept$ is returned with the result, so $V_\Kept r V_\Kept^\dagger$ is the state in the Fock basis of the pool; the dims of the reduced model are $(k, 1)$.
+
+This is also why the frame must be $\HF$ and not $\Hs$ (\autoref{sec:frame}): pruning requires the propagation basis to be an eigenbasis of the frame, and only in the $\HF$ eigenbasis does a small subset, organised by labels, hold the slow eigenvector.
+
+\subsection{The staircase}
+\label{sec:staircase}
+
+A staircase is a list $s(n_a)$, $n_a = 0, \dots, N_a - 1$, with $0 \le s(n_a) \le N_b$, and the kept set is
+\begin{equation}
+  \Kept = \left\{ j : n_b(j) < s\big(n_a(j)\big) \right\},
+  \label{eq:staircase}
+\end{equation}
+with $(n_a, n_b)_j$ the label~\eqref{eq:label}.
+Its shape follows the slow eigenvector: the buffer is nearly empty, so each memory row needs a few buffer levels, and fewer as $n_a$ grows beyond the cat (at $\abs{\alpha}^2 = 6$, $\epsilon_p = 0.1$, from 11 levels at $n_a = 0$ down to 2 at $n_a = 34$).
+Rows above the top kept row have $s = 0$, and every kept row below the top keeps at least $n_b = 0$, so that its weight is seen.
+
+\subsection{Weights of the Ritz vector}
+\label{sec:weights}
+
+The weights of the Ritz vector say where the staircase should grow and when the pool is too small.
+From a run with the staircase $s$, the Ritz vector $r$ (a $k \times k$ operator in the kept basis) gives a weight to each kept eigenvector, the squared norm of its row, and the weights are summed on the labels:
+\begin{equation}
+  w(n_a, n_b) = \frac{1}{\norm{r}_F^2} \sum_{j \in \Kept,\ (n_a, n_b)_j = (n_a, n_b)}\ \sum_{i \in \Kept} \abs{r_{ji}}^2
+  \label{eq:wgrid}
+\end{equation}
+(\code{label\_weights}, computed on the worker).
+The grid $w$ sums to one.
+
+\emph{Growth.}
+Let $n_{\mathrm{rows}}$ be the number of kept rows and $\varepsilon$ the weight target (\num{1e-13}); each row may leave out at most $\varepsilon / n_{\mathrm{rows}}$.
+For a row of height $s$, let $e = w(n_a, s-1)$ be the weight on its top kept level, the \emph{edge}, and $r = e / w(n_a, s-2)$ the decay per level.
+When $0 < r < 1$, the weight beyond the edge is estimated by a geometric tail,
+\begin{equation}
+  w_{\mathrm{beyond}} \approx \frac{e\, r}{1 - r},
+  \label{eq:tail}
+\end{equation}
+and the row needs
+\begin{equation}
+  m = \left\lceil \frac{\ln\!\left( \varepsilon (1 - r) / (n_{\mathrm{rows}}\, e\, r) \right)}{\ln r} \right\rceil
+  \label{eq:steps}
+\end{equation}
+more levels, the smallest $m$ with $e\, r^{m+1} / (1 - r) \le \varepsilon / n_{\mathrm{rows}}$.
+If no decay can be read, the row grows by a default step of 2 levels when $e$ itself is above the target.
+The growth is capped at 2 levels per row and per step: the decay is read on two levels only and is not geometric near the buffer vacuum, and an uncapped extrapolation kept 351 eigenvectors at $\abs{\alpha}^2 = 6$ where 245 suffice.
+The same rule runs along $n_a$ on the row sums $\sum_{n_b} w(n_a, n_b)$ of the top kept row and the row below it: it opens at most 4 new rows per step, each with the height of the top row (\code{grow\_staircase}).
+
+\emph{Pool edges.}
+\code{edge\_report} says when the pool, not the staircase, is too small: in $n_a$ if the top row of the pool is kept and the row estimate asks for more rows, in $n_b$ if a row already at $N_b$ asks for more levels.
+A staircase that reaches an edge needs a larger pool, not more of the same one, since the eigenvectors at the edge are the ones the truncation distorts.
+
+\section{Checks before a rate is accepted}
+\label{sec:checks}
+
+\subsection{Why the weights do not certify the rate}
+
+The weights~\eqref{eq:wgrid} are those of the right eigenvector, and they decide where the basis grows, but they do not bound the error on the rate.
+The Galerkin restriction of a non-Hermitian generator is not variational: to first order, the shift of the eigenvalue involves the left eigenvector $\ell$ as well as the right one,
+\begin{equation}
+  \delta\mu \approx \frac{\mel{\ell}{\delta\Phi_T}{r}}{\braket{\ell}{r}},
+  \label{eq:shift}
+\end{equation}
+so a small right weight outside $\Skept$ can still shift $\mu$ if the left eigenvector is not small there.
+For the bit-flip mode the left eigenvector is an observable, roughly the difference of the two well populations, and there is no reason for it to be localised on the low labels (this is a heuristic reading, not a measured one).
+In addition, at large $g$ the frame eigenvectors are more mixed (\autoref{sec:frame}), and the per-label weights blur.
+On the cluster, staircases that passed the weight check were still \num{1.5e-4} off at $\abs{\alpha}^2 = 3$, $\epsilon_p = 1.1$, and 15 to \SI{19}{\percent} off at $\abs{\alpha}^2 = 6$, $\epsilon_p \ge 0.9$.
+A rate is therefore accepted on the rate itself, by the checks below (\code{converge\_pruned\_point}).
+
+\subsection{Basis check: two nested staircases}
+
+The ladder runs nested staircases $S_0 \subset S_1 \subset \dots$ in a fixed pool, with
+\begin{equation}
+  S_{i+1} = \mathrm{widen}(S_i) = \max\!\left( \min(N_b,\ S_i + p),\ \mathrm{grow}(S_i, w_i) \right)
+  \quad \text{row by row},
+  \label{eq:widen}
+\end{equation}
+where $p = 2$ levels are added to \emph{every} row of the pool (empty rows included) and $\mathrm{grow}$ is the growth rule on the weights of the run in $S_i$.
+The basis passes when two successive rates agree,
+\begin{equation}
+  \abs{\frac{\Gamma(S_{i+1})}{\Gamma(S_i)} - 1} \le \tau;
+  \label{eq:accept}
+\end{equation}
+otherwise the basis widens again and the check repeats.
+The staircases are nested, so~\eqref{eq:accept} compares a basis with a strictly larger one, and the padding on every row makes each step test all of the boundary, not only the rows the weights point at.
+This padding came from the data: at $\abs{\alpha}^2 = 3$, $\epsilon_p = 1.1$, an unpadded staircase that passed its own weight check was \num{1.5e-4} above the converged Fock rate, while a chain that carried its staircase plus 2 levels on every row matched it to \num{1e-6}.
+
+When \code{edge\_report} flags an edge, the pool grows by $(8, 4)$ (rows, levels) per flagged direction, and the staircase is widened in the same step: the same staircase in a larger pool would give nearly the same rate and pass~\eqref{eq:accept} without testing anything.
+If widening changes nothing (every row is already at $N_b$), only a larger pool can move the rate, and $N_b$ grows by 4.
+Inside a cell, the runs after the first two start from the Ritz vector of the previous run, written in the new kept basis: \code{embed\_basis} puts the old kept eigenvectors in the new pool (zero on the new Fock states), and \code{transform\_vectorized\_state} computes
+\begin{equation}
+  r_{\mathrm{new}} = V_{\mathrm{new}}^\dagger V_{\mathrm{old}}\, r_{\mathrm{old}}\, V_{\mathrm{old}}^\dagger V_{\mathrm{new}}.
+  \label{eq:transfer}
+\end{equation}
+This is only a starting vector; the result does not depend on it.
+
+\subsection{Pool check}
+\label{sec:poolcheck}
+
+The weights cannot see the effect of the pool itself: the eigenvectors are computed in the pool, and its truncation distorts the kept ones and can move which ones the staircase keeps.
+At $\abs{\alpha}^2 = 6$, $\epsilon_p = 0.9$, the weights showed nothing (\num{1e-14} on the new rows) while a converged staircase moved by \num{8.4e-4} from the pool $63 \times 36$ to $71 \times 44$.
+So the same staircase (with empty new rows) is also run in the pool larger by $(8, 8)$, and must agree within $\tau$.
+If it does not, the ladder goes on in the larger pool, and that pool is checked again when it converges.
+
+\subsection{Scheduling}
+
+The first two runs, $S_0$ and $S_1$, are independent and are submitted together, and the pool check of $S_1$ is submitted with them (\code{speculative=True}).
+A cell whose starting staircase is already converged therefore costs one run of wall time: the three runs give the basis check and the pool check at once.
+If the basis check fails, the speculative pool check is dropped and its run cancelled.
+A cell stops after \code{max\_steps} runs beyond the first two, and a coordinator deadline returns it unaccepted with the runs done so far; it can resume from its last staircase, pool and rate (\code{prev}) without repeating that run.
+
+\subsection{Tolerances}
+\label{sec:tolerances}
+
+Two tolerances matter, and they must be consistent.
+
+\emph{Integrator.}
+The rate is read off a per-period gap $1 - \abs{\mu} \approx \Gamma T$, so the integrator tolerance must sit well below it.
+It is tiered by the gap expected from the rates already known: $\mathrm{rtol}_{\mathrm{final}} = \num{1e-12}$ above $\Gamma = \SI{2e-9}{\per\nano\second}$, \num{1e-13} down to \SI{1.5e-10}{\per\nano\second}, and \num{1e-14} below.
+
+\emph{Rate.}
+The test~\eqref{eq:accept} is only meaningful if $\tau$ is above the scatter of successive rates; otherwise the ladder chases noise and the basis inflates without ever passing.
+$\tau$ is matched to the observed noise floor at each $\epsilon_p$, and never below the minimum of the integrator tier (\num{1e-4}, \num{3e-4}, \num{1e-2}).
+On the $\abs{\alpha}^2 = 4$ to 6 sub-grid it is \num{1e-4}.
+On the remaining cells, mostly $\abs{\alpha}^2 \ge 7$, it is \num{1e-3} at $\epsilon_p = 0.1$ and 0.3, \num{5e-4} at 0.5 and \num{2e-4} at 0.7.
+A first launch with the tier values was stopped after \SI{20}{\minute}: at $\abs{\alpha}^2 \ge 7$, $\epsilon_p \le 0.3$, the rate moved by \num{3e-4} to \num{1e-3} with alternating signs from one staircase to the next, so those cells widened to $k > 800$ without ever passing.
+
+\subsection{Reading a cell}
+
+Each run of a cell is recorded in \code{history} (step kind, pool, $k$, rate, relative change, periods, time), together with the final \code{accepted} flag.
+A healthy cell shows the relative change of~\eqref{eq:accept} falling from step to step and the pool check passing at once.
+Signs that the size is not under control are a change that does not fall or alternates in sign (the rate is limited by the noise floor, not by the staircase), repeated pool-edge or saturation steps, and a pool check that fails.
+The weight grid~\eqref{eq:wgrid}, plotted as $\log_{10} w(n_a, n_b)$ with the staircase on top, shows where the slow eigenvector sits and which rows are at an edge.
+
+\section{From a cell to its neighbours in the grid}
+\label{sec:front}
+
+The grid is $\abs{\alpha}^2 = 4$ to 10 in steps of 0.5, at $\epsilon_p = 0.1$ to 1.1 in steps of 0.2 up to $\abs{\alpha}^2 = 6$ and at $\epsilon_p \le 0.7$ beyond (62 cells).
+No cell starts from scratch.
+The grid fills from an easy corner, $(\abs{\alpha}^2, \epsilon_p) = (4, 0.1)$, and each finished cell launches its two successors, $(\abs{\alpha}^2 + 0.5, \epsilon_p)$ and $(\abs{\alpha}^2, \epsilon_p + 0.2)$, if they have not been launched yet.
+The front widens up to the anti-diagonal, so the work stays parallel.
+
+\emph{The seed.}
+A cell starts from the \emph{seed} of the finished cell that launched it: the smallest staircase of its history whose rate is within $\tau$ of its final rate, in the pool of that run.
+It is not the final staircase, which carries one more padding of~\eqref{eq:widen}: seeding from it would grow the basis by $p$ levels per row at every link of the chain.
+When two predecessors are done, the seed is the union of their seeds (row-wise maximum, in the larger pool).
+Only the staircase is carried, not the Ritz vector: the first runs of each cell start cold.
+
+\emph{Result.}
+On $\abs{\alpha}^2 = 4$ to 6 $\times$ $\epsilon_p = 0.1$ to 0.7 (20 cells, \code{front\_test\_a4\_6}), the front took \SI{28}{\minute} and \num{2.0} GPU-hours, with every cell accepted (62 runs).
+The same cells from independent starts (the $\abs{\alpha}^2 = 6$ staircase stretched along $n_a$) had taken \num{3.6} GPU-hours over three rounds (70 runs) and left $(5, 0.1)$ unaccepted: its first run locked onto another mode and its basis inflated to $k = \num{1131}$.
+
+\section{Validation, cost and limits}
+\label{sec:cost}
+
+At $\abs{\alpha}^2 = 6$, $\epsilon_p = 0.1$, in the $35 \times 16$ pool, the $\varepsilon = \num{1e-13}$ staircase keeps 245 of the 560 eigenvectors.
+Its rate matches the full eigenbasis to \num{3e-5} at $\mathrm{rtol}_{\mathrm{final}} = \num{1e-12}$ (\num{2.4e-3} at \num{1e-11}, within the resolution of \num{3e-3}).
+One Krylov period costs \SI{0.081}{\second} against \SI{0.283}{\second}, and the whole point \SI{58}{\second} against \SI{303}{\second} (\code{pruned\_split\_a6}).
+The off-cluster tests check the parts that can be checked exactly: keeping every eigenvector reproduces the unpruned spectrum to \num{1e-12}, the pruned model is well formed and propagates through \code{dynamiqs} like a direct integration (\code{tests/test\_frame\_split.py}), and the ladder accepts within $2\tau$ of the true rate on a mock whose rate is sensitive to weights the weight rule drops, including a pool distortion invisible in the weights (\code{tests/test\_rate\_rule.py}).
+
+Three limits remain.
+\begin{enumerate}
+  \item \emph{Precision floor of the basis.}
+  Above $k \approx 900$, widening the basis moves the rate by \num{5e-4} to \num{5e-3}, with a random sign.
+  The Galerkin restriction is not variational (\autoref{sec:checks}), so the rate does not converge monotonically, and this scatter is the precision floor at large $\abs{\alpha}^2$ and large $g$.
+  \item \emph{Integrator floor.}
+  Near $\abs{\alpha}^2 = 10$ the per-period gap $\Gamma T$ approaches the integrator tolerance (the floor is about \SI{1}{\percent} at $\abs{\alpha}^2 = 10$, $\epsilon_p = 0.1$), which no basis can cure.
+  \item \emph{No warm start across cells.}
+  The Ritz vector of a neighbour is not reused as a warm start, so the first runs of every cell iterate from a cold vector.
+\end{enumerate}
+
+\end{document}
