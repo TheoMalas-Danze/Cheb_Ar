@@ -221,18 +221,20 @@ def effective_hamiltonian(
     return _to_terms(monomials), params
 
 
-def compensating_shift_a(*, expansion, rwa_order, **model_kwargs):
+def compensating_shift_a(*, expansion, rwa_order, steps=3, **model_kwargs):
     """``shift_a`` that cancels the ``a†a`` coefficient of the effective model.
 
     In units of the second-order ``D_a``, as the detuned builder's ``shift_a``
     (1 for the cubic model at order 2). The bare detuning is static, so it
     enters the effective ``a†a`` linearly up to cross terms of order
-    ``D_a / w_a``; one correction step takes care of those.
+    ``D_a / w_a``; each step after the first divides the leftover by about
+    that ratio. ``steps`` RWA runs in all: with 2, the leftover ``a†a`` grows
+    from ~1e-12 rad/ns at ``eps_p = 0.1`` to ~3e-6 at ``eps_p = 1.3``.
     """
     model_kwargs = {k: v for k, v in model_kwargs.items() if k != "shift_a"}
     key = NAMED_TERMS["D_a"]
     shift = 0.0
-    for _ in range(2):
+    for _ in range(steps):
         terms, params = effective_hamiltonian(
             expansion=expansion, rwa_order=rwa_order, shift_a=shift, **model_kwargs
         )

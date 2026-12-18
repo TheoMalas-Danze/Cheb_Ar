@@ -21,9 +21,11 @@ the numbers. Caviar lives on the internal GitLab package index (the workspace
   maximum_product_size=1e9, **model_kwargs)` → `(terms, params)`.
   `terms[(m, n, p, q)]` is the coefficient (rad/ns, complex) of
   `a†^m a^n b†^p b^q`; Hermitian pairs are both present.
-- `compensating_shift_a(*, expansion, rwa_order, **model_kwargs)` — the
+- `compensating_shift_a(*, expansion, rwa_order, steps=3, **model_kwargs)` — the
   `shift_a` (units of the second-order `D_a`) at which the effective `a†a`
   coefficient vanishes: 0.9537 at `eps_p = 0.1`, against 1 for the sympy model.
+  `steps` RWA runs (fixed-slope Newton); 2 leave ~3e-6 rad/ns of `a†a` at
+  `eps_p = 1.3`.
 - `dressed_operators(...)` → `(terms, dressed, params)`: also the dressed
   annihilation operators `e^{-iS} a e^{iS}`, `e^{-iS} b e^{iS}`, split by
   harmonic `h` of `w_d / 2` (`dressed["b"][-2]` holds `b` itself).
@@ -66,6 +68,20 @@ sympy notebooks' `sqrt(kappa_1) a`, `sqrt(kappa_b) b`.
   `b@+0` 0.40 → 0.30, `b@+1` 0.18 → 0.24, `b@+2` 0.07 → 0.08, the rest
   (`b@+3`, `b@+4`, `b@-4`, `a@+0` together) 0.30 → 0.37, core 0.05 → 0.01;
   `b@-1`, `b@-3` 0. The shares add up to 1 within 0.3 %.
+- "Rest" split (`RWA/notebooks/sweep_alpha_RWA_caviar_minimal.ipynb`): `b@+3`
+  0.24 → 0.30, `b@+4` 0.06 → 0.075; `a@+0` and `b@-4` are negligible.
+- **Minimal model.** Same notebook:
+  `H = eps_d/2 (b + b†) + g (a² b† + h.c.)`, with Caviar's renormalized `g`
+  and drive, plus `sqrt(kappa_1) a`, `sqrt(kappa_b) b` and single-monomial
+  channels `sqrt(gamma) L` with `gamma = kappa_b |c|²`. Against the full ATS at
+  `shift_a*`, over `alpha_sq` 2 → 6:
+  - `a†a`, `a b†` only: 0.73 → 0.64;
+  - all five (`+ a†b†`, `b†²`, `a†²`): 1.03 → 1.31.
+
+  Adding Kerr, `chi`, `K_b`, `eps_2`, `D_b` changes the five-channel model by
+  ≤ 6 %. Its growing excess matches the one from removing the high-order
+  Hamiltonian terms from the full Caviar model (`caviar_opt_sympy_terms`,
+  1.02 → 1.30).
 - With these dissipators, the model matches the full ATS's `rate_ritz` to
   0.2 % at `alpha_sq` 2-6 and `shift_a` 0, 1 and the compensated point
   (`RWA/notebooks/sweep_alpha_RWA_caviar*.ipynb`). The full model's
