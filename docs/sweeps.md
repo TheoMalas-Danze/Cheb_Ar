@@ -19,6 +19,35 @@ sweep submits the `*_safe` form: a numerical failure comes back as an
 `"error"` entry carrying the point's coordinates, instead of raising and
 sinking the sweep.
 
+**Steady state.** `solve_steady_state_ks` / `solve_steady_state_ks_safe`
+(`pipeline/steady_state.py`, `docs/steady_state_deflation.md`) computes the
+Floquet steady state of a point as a second task after its rate: the rate run
+needs `want_x_ritz` and `want_V`, and `steady_state_kwargs(rate_result,
+hamiltonian=...)` builds the steady-state call from it (same model, basis and
+integrator tier; the builder must be passed again when it was a callable).
+The result carries the correction `c` along the bit-flip mode, the §7 checks
+and Fock observables (`<n_a>`, `<a>`, `<a^2>`, the reduced `rho_a`, `rho_b`),
+not the state itself unless `want_rho`. In a pruned ATS basis it also
+reports the traps of the basis (`models.staircase.trap_report`) and the
+weights of `q` and of the state on them: a `q` with weight there is a
+truncation artefact, not the bit flip. `deflate=False` is the raw-map
+reference, valid only where `1 - mu_bf` per period is resolvable. A ladder run
+in `grid` mode keeps no `x_ritz`, so its accepted cell needs one more rate run
+with `want_x_ritz` first. First validation:
+`notebooks/solvers/steady_state_deflation.ipynb`.
+
+**Satellites.** `pipeline/satellite.py` tests the metastable satellites of the
+HHB Gaussian closure in the quantum model
+(`results/steady_state_wigner/FINDING_SATELLITES.md`). `propagate_state_ks`
+(method B) starts from a closure state, a single-mode Gaussian for the memory
+(`gaussian_state`, from the closure's `mu`, `sigma2`, `sigma2_tilde`) with the
+buffer in vacuum, applies the raw one-period map for many periods and returns
+the reduced states after every period. `slow_modes_ks` (method C) converges
+the `n_want` slowest eigenpairs of the trace-projected map, not only the bit
+flip, and returns each eigenvector's reduced matrices. Both stop at
+`max_seconds` and return what they have. CPU test:
+`tests/test_satellite_cpu.py`; notebook: `notebooks/sweeps/satellites_a4_e09.ipynb`.
+
 ## 1. Scripts (`scripts/`)
 
 Cluster drivers: they run *on* the anb-compute Ray cluster, one GPU task per
@@ -104,6 +133,7 @@ The same sweeps, run from a notebook with `acr.run` and plotted locally.
 | `sweep_alpha_eps_p.ipynb` | Krylov-Schur | `alpha_sq` chains fanned out, each a warm `eps_p` chain; run twice at two truncations as a convergence check |
 | `sweep_w_a_detuned.ipynb` | Krylov-Schur | fan-out over the bare memory frequency `w_a` in `[w_d/2 - 2 D_a, w_d/2]` (buffer at `w_d`), `build_ats_hamiltonian_interaction_detuned`; compared with `compensated_shift` |
 | `sweep_w_a_detuned_alpha.ipynb` | Krylov-Schur | the same sweep at `alpha_sq` = 2..6, one `alpha_sq` per job run one after the other, truncation/tolerances from the `alpha_sq` ladder; saved per `alpha_sq`, resumable |
+| `buffer_detuning_ats.ipynb` | Krylov-Schur (pruned ladder) | reference cells of the full-ATS grid rerun with the bare buffer detuned, `w_b = w_d + delta_b` (`detuned` builder, split frame, staircase), `delta_b` in `-D_b`, `a_c alpha_sq`, `-D_b + a_c alpha_sq` and fixed values -1, -0.5, -0.2, +0.4 /ns; round 3: `delta_b` growing with the cat, `0.804 (alpha_sq - 4.705)` (line through the scanned optima), at `eps_p = 1.1`, `alpha_sq` 4.5-8, rate vs `alpha_sq` in `buffer_detuning_ats_vs_alpha.png`; seeded from the `delta_b = 0` cells; CPU counterpart `scripts/buffer_detuning_compensation.py` |
 | `legacy_cheb_ar/sweep_alpha.ipynb`, `legacy_cheb_ar/sweep_eps_p.ipynb` | ChebAr | the pre-Krylov-Schur forms of the first two |
 
 The notebook client cannot import `floquet_lindblad` (it pulls in jax and
