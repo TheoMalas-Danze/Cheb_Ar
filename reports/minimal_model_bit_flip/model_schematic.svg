@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 520" width="960" height="520" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#1f2328"/>
+    </marker>
+    <marker id="arrw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#6b7280"/>
+    </marker>
+  </defs>
+  <rect width="960" height="520" fill="#fcfcfb"/>
+
+  <!-- left: two-mode model -->
+  <rect x="20" y="20" width="400" height="300" rx="10" fill="#ffffff" stroke="#d1d5db"/>
+  <text x="36" y="46" font-size="16" font-weight="bold" fill="#1f2328">Two-mode model (H_eff of the md)</text>
+  <circle cx="110" cy="150" r="42" fill="#cde2fb" stroke="#2a78d6" stroke-width="2"/>
+  <text x="110" y="146" font-size="15" text-anchor="middle" fill="#1f2328">memory</text>
+  <text x="110" y="166" font-size="15" text-anchor="middle" fill="#1f2328" font-style="italic">a</text>
+  <circle cx="310" cy="150" r="42" fill="#fde0d2" stroke="#eb6834" stroke-width="2"/>
+  <text x="310" y="146" font-size="15" text-anchor="middle" fill="#1f2328">buffer</text>
+  <text x="310" y="166" font-size="15" text-anchor="middle" fill="#1f2328" font-style="italic">b</text>
+  <line x1="156" y1="142" x2="262" y2="142" stroke="#1f2328" stroke-width="2" marker-end="url(#arr)" marker-start="url(#arr)"/>
+  <text x="210" y="132" font-size="13" text-anchor="middle" fill="#1f2328">g (a²b† + h.c.)</text>
+  <text x="210" y="168" font-size="12" text-anchor="middle" fill="#6b7280">2 photons ↔ 1</text>
+  <!-- drive and loss on buffer -->
+  <line x1="390" y1="90" x2="345" y2="120" stroke="#1f2328" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="392" y="84" font-size="13" text-anchor="end" fill="#1f2328">drive ε_d/2 (b+b†)</text>
+  <path d="M 340 185 q 20 30 50 40" fill="none" stroke="#1f2328" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arr)"/>
+  <text x="396" y="240" font-size="13" text-anchor="end" fill="#1f2328">loss κ_b</text>
+  <!-- -chi M^2 -->
+  <text x="36" y="250" font-size="13" fill="#1f2328">−χM²,  M = φ_a² n_a + φ_b² n_b  contains:</text>
+  <text x="48" y="272" font-size="13" fill="#2a78d6">• memory self-Kerr  −χφ_a⁴ n_a²</text>
+  <text x="48" y="294" font-size="12" fill="#008300">• cross-Kerr  −2χφ_a²φ_b² n_a n_b  (cat shifts buffer)</text>
+  <text x="48" y="314" font-size="12" fill="#6b7280">• buffer self-Kerr  −χφ_b⁴ n_b²  (not needed, see text)</text>
+
+  <!-- elimination arrow -->
+  <line x1="430" y1="170" x2="520" y2="170" stroke="#6b7280" stroke-width="3" marker-end="url(#arrw)"/>
+  <text x="475" y="155" font-size="12" text-anchor="middle" fill="#6b7280">eliminate b</text>
+  <text x="475" y="190" font-size="12" text-anchor="middle" fill="#6b7280">(κ_b ≫ g)</text>
+
+  <!-- right: minimal model -->
+  <rect x="530" y="20" width="410" height="300" rx="10" fill="#ffffff" stroke="#d1d5db"/>
+  <text x="546" y="46" font-size="16" font-weight="bold" fill="#1f2328">Minimal one-mode model</text>
+  <text x="546" y="88" font-size="15" fill="#1f2328">dρ/dt = −i[H, ρ] + D[L]ρ + κ₁D[a]ρ</text>
+  <text x="546" y="128" font-size="14" fill="#1f2328">L = √κ_b · <tspan fill="#008300">(Δ_b(n̂) + iκ_b/2)⁻¹</tspan> · <tspan fill="#b45309">(g a² + ε_d/2)</tspan></text>
+  <text x="566" y="156" font-size="14" fill="#008300">Δ_b(n̂) = a_c n̂,  a_c = 2χφ_a²φ_b²</text>
+  <text x="546" y="194" font-size="15" fill="#1f2328">H = <tspan fill="#2a78d6">−K n̂²</tspan>,   K = χφ_a⁴</text>
+  <text x="546" y="236" font-size="12" fill="#6b7280">dropped: K_b n_b in Δ_b, cross term and n_b² in H, D_a</text>
+  <text x="546" y="256" font-size="12" fill="#6b7280">κ₁ = 0.005 κ₂ (as in the ATS grid); near and past the</text>
+  <text x="546" y="276" font-size="12" fill="#6b7280">optimum Γ changes by ≤ 15 % if κ₁ is removed</text>
+
+  <!-- bottom: term -> consequence -->
+  <text x="20" y="360" font-size="16" font-weight="bold" fill="#1f2328">Each term → one physical consequence</text>
+  <rect x="20" y="374" width="300" height="130" rx="8" fill="#fef3c7" stroke="#b45309"/>
+  <text x="32" y="398" font-size="14" font-weight="bold" fill="#b45309">g a² + ε_d/2   (two-photon pump)</text>
+  <text x="32" y="422" font-size="13" fill="#1f2328">|±α⟩ (α² = −ε_d/2g) are dark states:</text>
+  <text x="32" y="442" font-size="13" fill="#1f2328">L|±α⟩ = 0. Pulls the state back with</text>
+  <text x="32" y="462" font-size="13" fill="#1f2328">rate λ ≈ 2κ₂|α|². Alone: no bit flip</text>
+  <text x="32" y="482" font-size="13" fill="#1f2328">without κ₁ (Γ ∝ κ₁² e^(−2|α|²)).</text>
+  <rect x="330" y="374" width="300" height="130" rx="8" fill="#dcfce7" stroke="#008300"/>
+  <text x="342" y="398" font-size="14" font-weight="bold" fill="#008300">Δ_b(n̂)   (cat detunes the buffer)</text>
+  <text x="342" y="422" font-size="13" fill="#1f2328">Two-photon loss goes off resonance:</text>
+  <text x="342" y="442" font-size="13" fill="#1f2328">κ₂ → κ₂ / (1 + (n/n*)²), n* = κ_b/2a_c.</text>
+  <text x="342" y="462" font-size="13" fill="#1f2328">Confinement saturates (≤ κ₂n*).</text>
+  <text x="342" y="482" font-size="13" fill="#1f2328">Keeps |±α⟩ dark: no flips by itself.</text>
+  <rect x="640" y="374" width="300" height="130" rx="8" fill="#dbeafe" stroke="#2a78d6"/>
+  <text x="652" y="398" font-size="14" font-weight="bold" fill="#2a78d6">−K n̂²   (memory self-Kerr)</text>
+  <text x="652" y="422" font-size="13" fill="#1f2328">(i) |±α⟩ no longer dark: the noise that</text>
+  <text x="652" y="442" font-size="13" fill="#1f2328">drives the bit flip (no κ₁ needed).</text>
+  <text x="652" y="462" font-size="13" fill="#1f2328">(ii) Rotates the flow at ~2Kn: the</text>
+  <text x="652" y="482" font-size="13" fill="#1f2328">separatrix between the cats is a spiral.</text>
+</svg>
