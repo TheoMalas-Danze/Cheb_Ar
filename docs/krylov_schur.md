@@ -99,14 +99,19 @@ real target).
 | Member | Purpose |
 |---|---|
 | `KrylovSchurLindblad(Ham, jump_ops, T_block, *, jump_ops_LdL, output_phase, dims, rtol, atol, require_gpu)` | same constructor as `ArnoldiLindblad`; `rtol`/`atol` are the **loop** tolerances |
-| `KrylovSchurLindblad.from_operator(apply, dim)` | wrap an arbitrary linear map (no Lindbladian, no projection); used by the CPU test |
-| `make_x0(seed)` | random Hermitian traceless seed |
-| `propagate(v)` | jitted one-block propagator at the current tolerance |
+| `KrylovSchurLindblad.from_operator(apply, dim)` | wrap an arbitrary linear map (no Lindbladian, no projection unless `set_projector` gets a vector); used by the CPU test |
+| `make_x0(seed)` | random Hermitian traceless seed, for the rate (a steady-state solve needs a seed with nonzero trace) |
+| `propagate_raw(v)` | jitted raw one-block propagator `Φ` at the loop tolerance, no projection |
+| `propagate(v)` | one block of `P Φ P`: `propagate_raw` between two applications of the current projector |
+| `set_projector(r="trace", l=None)` | the rank-one projector `P(v) = v - <l, v>/<l, r> r` of the iterated map `P Φ P`; `"trace"` (default) is the trace projection of the rate, a vector `q` removes the bit-flip eigenvector for the steady state (`docs/steady_state_deflation.md`), `None` iterates the raw `Φ`. Passed to the jitted expansion as data: switching does not recompile |
+| `project(v)` | the current projector applied to `v` |
 | `set_tolerance(rtol, atol)` | switch the loop's integrator tolerance (propagators cached per pair, compiled once each) |
 | `solve(x0=None, *, m=40, k=10, res_tol=1e-8, max_cycles=20, target="LR", state=None, log=print)` | run the restarted iteration; returns `mu`, `res_rel`, `x_ritz`, `converged`, `n_apply`, `n_cycles`, `history`, `ritz`, `state` |
 | `ritz_pairs(B, m)`, `select_target(theta, target)`, `restart(...)` | the host-side pieces, exposed for inspection |
 | `ritz_vector(Q, B, m, target)` | Ritz vector of an order-`m` decomposition (parity with `ArnoldiLindblad`) |
-| `residual_check(x, n_blocks=1, rtol=None, atol=None)` | Rayleigh quotient, relative residual and rate on `P**n_blocks`, optionally at a tighter tolerance |
+| `residual_check(x, n_blocks=1, rtol=None, atol=None)` | Rayleigh quotient, relative residual and rate on `(P Φ P)**n_blocks`, optionally at a tighter tolerance |
+| `apply_raw(x, n_blocks=1, rtol=None, atol=None)` | `Φ**n_blocks x`, never projected (a trace-one state keeps its trace) |
+| `fixed_point_check(x, n_blocks=1, rtol=None, atol=None)` | `‖Φ**n x - x‖ / ‖x‖` on the raw map, the steady-state check |
 | `rate_from_mu(mu, n_blocks=1)` | `-log(mu) / (n_blocks * T_block)` |
 
 `solve` never returns `Q` to the caller except inside `state`, which is meant
@@ -206,13 +211,23 @@ quotients are well resolved, to ≤ 0.3 % at `alpha_sq` 2-6.
 `rate_bf` keeps its meaning (the final quotient) as a cross-check, and older
 result files have no `rate`.
 
+**The Ritz rate has a floor.** A one-period Ritz value cannot resolve a gap
+`1 - mu ≈ rate * T` below the integrator's error per period. For the RWA_0
+model at `alpha_sq = 6` (`rate * T ≈ 2e-12` against `rtol_final = 1e-11`), the
+Ritz rate came out at 1.96e-11, above the `alpha_sq = 5.5` point.
+`ritz_floor_factor` (10 by default) therefore keeps the Ritz rate as `rate`
+only when the gap is at least `ritz_floor_factor * rtol_final`. Otherwise
+`rate` is the final quotient's, and `below_tolerance_floor` is set; such a
+point needs a tighter `rtol_final` to be trusted. All full-ATS and Caviar
+points of the comparisons above have gap ≥ 25 × `rtol_final`.
+
 ## 6. CPU test
 
 ```
 PYTHONPATH=src JAX_PLATFORMS=cpu python tests/test_krylov_schur_cpu.py
 ```
 
-Two scenarios, neither needing a GPU. It stubs `dynamiqs` when the GPU stack
+Three scenarios, none needing a GPU. It stubs `dynamiqs` when the GPU stack
 is not installed (the solver modules only call `set_precision` at import).
 
 **Restart policy**, on the dense model matrix of §2: runs `k = 1, 3, 8` at
@@ -234,3 +249,16 @@ to `< 1e-10` of the dense reference, a Ritz vector that is Hermitian and
 traceless (so `hermitize_ritz` is a no-op on the real target, as assumed),
 and one-block and ten-block Rayleigh-quotient rates both matching the exact
 rate to `1e-9` relative.
+
+**Steady state by deflation** (`docs/steady_state_deflation.md`): the same
+12-state model with a back rate three times the forward one between the
+groups (so the steady state has a large component `c` along the slow mode)
+and a random Hamiltonian inside each group (coherences). The bit-flip Ritz
+vector `q` of a rate run is projected out with `set_projector(q)`, the solve
+starts from the identity, and `c` is read off a 50-block raw propagation.
+Asserted: `P Φ P` keeps the eigenvalue 1 and loses `μ_bf`; the deflated solve
+converges to 1; `y + c q` matches the exact null vector of `Φ - 1` to `1e-9`
+while `y` alone does not (`c = 0.144`); the result is Hermitian, of trace one
+and positive; it is a fixed point of the raw map on 1 and 50 blocks; a defect
+of size `δ` in `q` gives an error linear in `δ` (§6.2 of that note); and
+Krylov on the raw map (`set_projector(None)`) reaches the same state.

@@ -3,7 +3,8 @@
 The only part of ``KrylovSchurLindblad`` that needs a GPU is the ``mesolve``
 propagator. Everything else -- the two-pass Gram-Schmidt expansion, the thick
 restart, target selection, the residual estimate, the resume, the long-block
-Rayleigh quotient -- runs anywhere, and is checked here in two scenarios.
+Rayleigh quotient, the projector -- runs anywhere, and is checked here in three
+scenarios.
 
 **1. Restart policy** (``main_dense``), on a dense non-normal matrix built to
 look like the cat-qubit propagator:
@@ -26,6 +27,12 @@ That makes it the test of the parts the dense matrix cannot probe: the trace
 projection, the Hermitization of the Ritz vector, and the agreement between the
 one-block Ritz value and the ten-block Rayleigh quotient, both against exact
 diagonalization.
+
+**3. The steady state by deflation** (``main_steady_state``): the same kind of
+model, with unequal rates between the groups and a Hamiltonian inside them.
+The bit-flip Ritz vector of a rate run is projected out (``set_projector``),
+and the fixed point plus its correction along that vector is checked against
+the exact null vector of ``Phi - 1`` (``docs/steady_state_deflation.md``).
 
 Run with the workspace pixi python (jax on CPU is enough):
 
@@ -183,7 +190,7 @@ N_H = N_A * N_B  # Hilbert dimension; Liouville dimension is N_H**2
 T_BLOCK = 1.0
 
 
-def build_lindblad_propagator(w_in=2.0e-3, w_out=8.0e-6, dephasing=3.0e-4):
+def build_lindblad_propagator(w_in=2.0e-3, w_out=8.0e-6, dephasing=3.0e-4, w_back=None, h_in=0.0):
     """One-block propagator of a 12-state rate model, as a dense matrix.
 
     Two groups of six states, fast transitions inside a group and slow ones
@@ -191,32 +198,64 @@ def build_lindblad_propagator(w_in=2.0e-3, w_out=8.0e-6, dephasing=3.0e-4):
     the groups (real eigenvalue, Hermitian -- in fact diagonal -- eigenvector),
     which plays the role of the bit-flip mode. Pure dephasing sets where the
     coherences sit. Column-major vectorization, matching the solver.
+
+    The defaults are the rate model of ``main_lindblad``. ``w_back`` (default
+    ``w_out``) is the rate from the second group back to the first: unequal,
+    the two groups are unequally populated in the steady state, which then has
+    a component along the slow mode (the ``c`` of
+    ``docs/steady_state_deflation.md``). ``h_in > 0`` adds a random Hermitian
+    Hamiltonian inside each group, of that scale, so that the modes carry
+    coherences and the Krylov vectors leave the diagonal.
     """
     from scipy.linalg import expm
 
     rng = np.random.default_rng(3)
     half = N_H // 2
+    w_back = w_out if w_back is None else w_back
     jump_ops = []
     for i in range(N_H):
         for j in range(N_H):
             if i == j:
                 continue
             same = (i < half) == (j < half)
-            rate = (w_in * (0.5 + rng.uniform())) if same else w_out
+            # L[i, j] moves j -> i; i in the first group is a jump back
+            rate = (w_in * (0.5 + rng.uniform())) if same else (w_back if i < half else w_out)
             L = np.zeros((N_H, N_H), dtype=complex)
             L[i, j] = np.sqrt(rate)
             jump_ops.append(L)
     jump_ops.append(np.sqrt(dephasing) * np.diag(np.arange(N_H).astype(float)).astype(complex))
 
     I = np.eye(N_H)
-    # column-major vec: vec(A X B) = (B.T kron A) vec(X); no coherent part, so
-    # the target stays real (its eigenvector is a population difference).
+    # column-major vec: vec(A X B) = (B.T kron A) vec(X); without `h_in`, no
+    # coherent part, so the target stays real (its eigenvector is a population
+    # difference).
     L_super = np.zeros((N_H**2, N_H**2), dtype=complex)
     for Lk in jump_ops:
         LdL = Lk.conj().T @ Lk
         L_super += np.kron(Lk.conj(), Lk)
         L_super -= 0.5 * np.kron(I, LdL) + 0.5 * np.kron(LdL.T, I)
+    if h_in:
+        rng_h = np.random.default_rng(4)  # own stream: the jump rates stay those of the defaults
+        H = np.zeros((N_H, N_H), dtype=complex)
+        for g in (slice(0, half), slice(half, N_H)):
+            X = rng_h.normal(size=(half, half)) + 1j * rng_h.normal(size=(half, half))
+            H[g, g] = h_in * 0.5 * (X + X.conj().T)
+        L_super += -1j * (np.kron(I, H) - np.kron(H.T, I))
     return expm(L_super * T_BLOCK)
+
+
+def lindblad_solver(A):
+    """A ``from_operator`` solver around the dense ``A``, with the density-matrix structure.
+
+    ``from_operator`` skips it; giving it back exercises the trace projection,
+    the Hermitization and :meth:`set_projector` as on the cluster.
+    """
+    Aj = jnp.asarray(A, dtype=jnp.complex128)
+    solver = KrylovSchurLindblad.from_operator(lambda v: Aj @ v, N_H**2, T_block=T_BLOCK)
+    solver.dims, solver.N = (N_A, N_B), N_H
+    solver._build_helpers()
+    solver._build_expand()
+    return solver
 
 
 def main_lindblad():
@@ -241,15 +280,7 @@ def main_lindblad():
     assert trace_err < 1e-12, trace_err
     assert abs(lam_target.imag) < 1e-10, "target must be real (Hermitian eigenvector)"
 
-    Aj = jnp.asarray(A, dtype=jnp.complex128)
-    solver = KrylovSchurLindblad.from_operator(lambda v: Aj @ v, dim, T_block=T_BLOCK)
-    # give it the density-matrix structure the from_operator path skips, so the
-    # trace projection and the Hermitization are exercised
-    solver.dims, solver.N = (N_A, N_B), N_H
-    solver._build_helpers()
-    project = solver.project_traceless
-    solver.propagate = jax.jit(lambda v: project(Aj @ project(v)))
-    solver._build_expand()
+    solver = lindblad_solver(A)
 
     x0 = solver.make_x0(seed=SEED)
     assert abs(np.vdot(id_vec, np.asarray(x0))) < 1e-10, "seed is not traceless"
@@ -283,9 +314,125 @@ def main_lindblad():
     assert abs(1 - complex(r10["mu_RQ"])) > 5 * abs(1 - complex(r1["mu_RQ"]))
 
 
+# ---------------------------------------------------------------------- #
+# 3. Steady state by projecting out the bit-flip eigenvector              #
+# ---------------------------------------------------------------------- #
+def solve_steady_state(solver, q, mu, n_c=50):
+    """Steps 1-6 of ``docs/steady_state_deflation.md`` §4 on a CPU solver.
+
+    ``q``: the bit-flip Ritz vector (unit norm, Hermitian, traceless), ``mu``
+    its eigenvalue. Returns ``(rho, y, c, out)``: the steady state, the fixed
+    point of ``P Phi P`` (trace one), the correction along ``q`` and the
+    output of the deflated solve. The projector is reset on return.
+    """
+    solver.set_projector(q)
+    try:
+        seed = solver.id_vec / N_H  # identity over N: nonzero trace
+        out = solver.solve(seed, m=10, k=4, res_tol=1e-12, max_cycles=40, log=None)
+    finally:
+        solver.set_projector()
+    x = out["x_ritz"]
+    y = x / jnp.vdot(solver.id_vec, x)  # vdot(id_vec, vec(M)) = Tr M
+    c = jnp.vdot(q, solver.apply_raw(y, n_blocks=n_c)) / (1 - mu**n_c)
+    return y + c * q, y, complex(c), out
+
+
+def main_steady_state():
+    # Unequal back rate: the groups hold 3:1 in the steady state, so it has a
+    # large component along the slow mode. In-group Hamiltonian: coherences.
+    A = build_lindblad_propagator(w_back=3 * 8.0e-6, h_in=1.0e-3)
+    dim = N_H**2
+    vals, vecs = np.linalg.eig(A)
+    order = np.argsort(-vals.real)
+    i_ss = order[0]
+    lam_bf, lam_next = vals[order[1]], vals[order[2]]
+    rho_ex = vecs[:, i_ss].reshape(N_H, N_H).T
+    rho_ex = rho_ex / np.trace(rho_ex)
+    v_ex = rho_ex.T.reshape(-1)  # column-major vec, as the solver
+
+    print(f"\nsteady state (w_back = 3 w_out, h_in = 1e-3): eigenvalues 1 - {1 - vals[i_ss].real:.1e}, "
+          f"bit flip {lam_bf.real:.12f} (Im {lam_bf.imag:.1e}), next {abs(lam_next):.6f}")
+    assert abs(vals[i_ss] - 1) < 1e-12, vals[i_ss]
+    assert abs(lam_bf.imag) < 1e-10, "slow mode must be real"
+
+    # --- the rate run: q and mu, as `solve_point_ks` returns them ------------
+    solver = lindblad_solver(A)
+    rate = solver.solve(solver.make_x0(seed=SEED), m=10, k=4, res_tol=1e-12, max_cycles=40, log=None)
+    assert rate["converged"]
+    assert abs(rate["mu"] - lam_bf) < 1e-10, abs(rate["mu"] - lam_bf)
+    q = rate["x_ritz"]
+    mu = complex(rate["mu"]).real
+    qn = np.asarray(q)
+
+    # --- §2: P Phi P has the spectrum of Phi with mu_bf removed (q -> 0) ------
+    Pq = np.eye(dim) - np.outer(qn, qn.conj())
+    vals_p = np.linalg.eigvals(Pq @ A @ Pq)
+    i_one = np.argmin(np.abs(vals_p - 1))
+    gap_bf = np.min(np.abs(np.delete(vals_p, i_one) - lam_bf))  # 1 aside
+    gap_ex = np.min(np.abs(vals[order[2:]] - lam_bf))  # mu_bf to the rest of the exact spectrum
+    print(f"P Phi P: largest eigenvalue {vals_p[i_one].real:.12f}, nearest other to mu_bf at "
+          f"{gap_bf:.2e} (exact spectrum without 1 and mu_bf: {gap_ex:.2e})")
+    assert abs(vals_p[i_one] - 1) < 1e-10, "eigenvalue 1 lost by the projection"
+    assert gap_bf > 0.5 * gap_ex, "mu_bf not removed by the projection"
+
+    # --- §3-4: deflated solve, correction c, steady state ---------------------
+    rho, y, c, out = solve_steady_state(solver, q, mu)
+    rho, y = np.asarray(rho), np.asarray(y)
+    err = np.linalg.norm(rho - v_ex) / np.linalg.norm(v_ex)
+    err_y = np.linalg.norm(y - v_ex) / np.linalg.norm(v_ex)
+    print(f"deflated solve: converged={out['converged']}, cycles={out['n_cycles']}, apps={out['n_apply']} "
+          f"(rate run: {rate['n_apply']}), mu={out['mu'].real:.12f}")
+    print(f"c = {c.real:.6e} (Im {c.imag:.1e}) | error of y + c q: {err:.2e} | of y alone: {err_y:.2e}")
+    assert out["converged"]
+    assert abs(out["mu"] - 1) < 1e-10, out["mu"]
+    assert abs(c.imag) < 1e-10, c
+    assert abs(c) > 1e-2, "the test model must have a sizeable c"
+    assert err < 1e-9, err
+    assert err_y > 1e3 * err, "y alone should miss the component along q"
+
+    # --- §7: physical state, fixed point of the raw map -----------------------
+    M = rho.reshape(N_H, N_H).T
+    herm = np.linalg.norm(M - M.conj().T)
+    eig_min = np.linalg.eigvalsh(0.5 * (M + M.conj().T)).min()
+    fp = {n: float(solver.fixed_point_check(rho, n_blocks=n)["res_rel"]) for n in (1, 50)}
+    fp_y = {n: float(solver.fixed_point_check(y, n_blocks=n)["res_rel"]) for n in (1, 50)}
+    print(f"rho: anti-Hermitian {herm:.1e}, trace {np.trace(M).real:.12f}, smallest eigenvalue {eig_min:.2e}")
+    print(f"fixed point, 1 / 50 blocks: rho {fp[1]:.1e} / {fp[50]:.1e} | y alone {fp_y[1]:.1e} / {fp_y[50]:.1e}")
+    assert herm < 1e-10, herm
+    assert abs(np.trace(M) - 1) < 1e-12, np.trace(M)
+    assert eig_min > -1e-10, eig_min
+    assert fp[1] < 1e-10 and fp[50] < 1e-10, fp
+    # an error along q shows ~50x larger on 50 blocks: why §7 uses the long block
+    assert fp_y[50] > 20 * fp_y[1], fp_y
+
+    # --- §6.2: an inexact q gives an error first order in its defect ---------
+    rng = np.random.default_rng(SEED + 1)
+    w = rng.normal(size=dim) + 1j * rng.normal(size=dim)
+    w = np.asarray(solver.project_traceless(solver.hermitize(jnp.asarray(w))))
+    w = w - np.vdot(qn, w) * qn
+    w = w / np.linalg.norm(w)
+    errs = {}
+    for delta in (1e-6, 1e-4):
+        q_d = (qn + delta * w) / np.linalg.norm(qn + delta * w)
+        rho_d, _, _, _ = solve_steady_state(solver, jnp.asarray(q_d), mu)
+        errs[delta] = np.linalg.norm(np.asarray(rho_d) - v_ex) / np.linalg.norm(v_ex)
+    print("perturbed q: " + " | ".join(f"delta {d:.0e}: error {e:.2e}" for d, e in errs.items()))
+    assert 30 < errs[1e-4] / errs[1e-6] < 300, errs  # linear in delta
+
+    # --- reference: Krylov on the raw map, no projection ----------------------
+    solver.set_projector(None)
+    raw = solver.solve(solver.id_vec / N_H, m=10, k=4, res_tol=1e-12, max_cycles=40, log=None)
+    solver.set_projector()
+    x = np.asarray(raw["x_ritz"])
+    err_raw = np.linalg.norm(x / np.vdot(np.asarray(solver.id_vec), x) - v_ex) / np.linalg.norm(v_ex)
+    print(f"raw map, no projector: converged={raw['converged']}, apps={raw['n_apply']}, error {err_raw:.2e}")
+    assert raw["converged"] and err_raw < 1e-8, (raw["converged"], err_raw)
+
+
 def main():
     main_dense()
     main_lindblad()
+    main_steady_state()
     print("\nall checks passed")
 
 

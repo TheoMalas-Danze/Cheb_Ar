@@ -56,6 +56,8 @@ def solve_point_ks(
     rq_snr=10.0,
     n_blocks_max=2000,
     max_rq_extensions=3,
+    # the Ritz rate is the main rate only above the integrator's floor
+    ritz_floor_factor=10.0,
     # warm start
     x0=None,
     V_prev=None,
@@ -63,6 +65,7 @@ def solve_point_ks(
     want_V=False,
     seed=0,
     k_top=3,
+    ode_method="Tsit5",
 ):
     """Run the interaction-frame Krylov-Schur pipeline for one parameter point.
 
@@ -99,6 +102,14 @@ def solve_point_ks(
         ``rq_snr=None`` switches this off. Each attempt is in
         ``rq_history``; ``rq_resolved`` says whether the last one met the
         criterion.
+    ritz_floor_factor
+        The Ritz rate is trusted only when the per-period gap
+        ``1 - Re mu >= ritz_floor_factor * rtol_final``: below that, the
+        integrator error of one period swamps the rate (seen at
+        ``rate * T ~ 4e-12`` with ``rtol_final = 1e-11``). See ``rate``.
+    ode_method : str
+        Integrator of each block, ``"Tsit5"`` (default) or ``"Dopri8"`` (see
+        ``KrylovSchurLindblad``).
     x0, V_prev : array, optional
         Warm start: the previous point's Ritz vector and the eigenbasis it is
         written in. The interaction-frame basis moves with ``eps_p``, so the
@@ -121,8 +132,10 @@ def solve_point_ks(
         Plain numpy / python only. Physics constants come from
         ``floquet_lindblad.models.ats`` (single source of truth). The main rate
         is ``rate``: the Ritz rate (``rate_ritz``) when the Krylov phase
-        converged, which it does at the final tolerance, else the final
-        quotient's ``rate_bf`` (``rate_source`` says which). ``rate_bf`` stays
+        converged, which it does at the final tolerance, and its per-period gap
+        is at least ``ritz_floor_factor * rtol_final``; else the final
+        quotient's ``rate_bf`` (``rate_source`` says which, and
+        ``below_tolerance_floor`` flags a gap under the floor). ``rate_bf`` stays
         biased by about ``1 / rq_snr`` even when resolved; see
         ``docs/krylov_schur.md`` §5.
     """
@@ -162,6 +175,9 @@ def solve_point_ks(
         **({} if kappa_b is None else {"kappa_b": kappa_b}),
     )
     V, T_block, params = lind.V, lind.T_block, lind.params
+    # the basis the state lives in: (n_a, n_b) for a Fock truncation, smaller when
+    # the builder prunes it (e.g. `keep_staircase`)
+    dims = tuple(int(d) for d in lind.H.dims)
     kappa_b = params["kappa_b"]
 
     solver = KrylovSchurLindblad(
@@ -173,6 +189,7 @@ def solve_point_ks(
         output_phase=lind.output_phase,
         rtol=rtol_loop,
         atol=atol_loop,
+        ode_method=ode_method,
     )
 
     if x0 is None:
@@ -272,6 +289,8 @@ def solve_point_ks(
             )
             rq_history.append(rq_entry(res_n))
     rq_resolved = resolved(rq_history[-1])
+    below_floor = gap < ritz_floor_factor * rtol_final
+    use_ritz = bool(out["converged"]) and not below_floor
     t_final = time.time() - t3
 
     # --- Fock weights, for the truncation check (lab frame, as in the other
@@ -283,7 +302,8 @@ def solve_point_ks(
     if V is not None:
         V = np.asarray(V)
         rho_lab = V @ rho_lab @ V.conj().T
-    D = np.einsum("ij,ij->i", rho_lab, rho_lab.conj()).real.reshape(n_a, n_b)
+    D = np.einsum("ij,ij->i", rho_lab, rho_lab.conj()).real.reshape(n_a, n_b) if V is not None \
+        else np.einsum("ij,ij->i", rho_lab, rho_lab.conj()).real.reshape(*dims)
     w_a = D.sum(axis=1) / D.sum()
     w_b = D.sum(axis=0) / D.sum()
 
@@ -307,9 +327,11 @@ def solve_point_ks(
         "mu_RQ_n": py(res_n["mu_RQ"]),
         "rate_bf": py(res_n["rate_RQ"]),  # named as in `solve_point_cheb_ar`
         # the main rate: the Ritz rate once the Krylov phase has converged at the
-        # final tolerance, else the final quotient's (see `rate_source`)
-        "rate": py(solver.rate_from_mu(out["mu"])) if out["converged"] else py(res_n["rate_RQ"]),
-        "rate_source": "ritz" if out["converged"] else "RQ",
+        # final tolerance and the gap is above the integrator's floor, else the
+        # final quotient's (see `rate_source`)
+        "rate": py(solver.rate_from_mu(out["mu"])) if use_ritz else py(res_n["rate_RQ"]),
+        "rate_source": "ritz" if use_ritz else "RQ",
+        "below_tolerance_floor": bool(below_floor),
         "res_rel_n": py(res_n["res_rel"]),
         "n_blocks_final": int(n_blocks),
         "rq_history": rq_history,
@@ -342,7 +364,8 @@ def solve_point_ks(
             "n_blocks_final": n_blocks_final, "n_blocks_auto": n_blocks_auto,
             "rq_resolution": rq_resolution, "rq_snr": rq_snr,
             "n_blocks_max": n_blocks_max, "max_rq_extensions": max_rq_extensions,
-            "seed": seed,
+            "ritz_floor_factor": ritz_floor_factor,
+            "seed": seed, "ode_method": ode_method,
         },
         "timings_s": {
             "build": t_build,

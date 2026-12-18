@@ -38,6 +38,11 @@ Conventions
   kept Ritz vectors of a complex pair are not Hermitian), so unlike
   ``ArnoldiLindblad`` the projected matrix is not real up to noise. The
   imaginary part of the target Ritz value is the noise indicator instead.
+* The map iterated is ``P Phi P``, with ``Phi`` the raw one-block propagator
+  and ``P`` a rank-one projector (:meth:`set_projector`). By default ``P`` is
+  the trace projection, and the target is the bit-flip eigenvalue. With ``P``
+  removing the bit-flip eigenvector instead, the target is the steady state
+  (``docs/steady_state_deflation.md``).
 
 Typical use
 -----------
@@ -69,7 +74,7 @@ REAL = jnp.float64
 
 
 class KrylovSchurLindblad:
-    """Thick-restarted Arnoldi on the traceless one-block propagator ``P``.
+    """Thick-restarted Arnoldi on the projected one-block propagator (traceless by default).
 
     Parameters
     ----------
@@ -82,10 +87,11 @@ class KrylovSchurLindblad:
     jump_ops_LdL : list, optional
         Precomputed ``L^dag L`` terms; if given, ``dq.mesolve_fast`` is used
         (needs the pinned dynamiqs fork).
-    output_phase : array (N,), optional
-        Diagonal unitary applied after each block as
-        ``rho -> diag(phase) rho diag(phase)^dag`` (interaction-picture
-        correction).
+    output_phase : array (N,) or (N, N), optional
+        Applied after each block (interaction-picture correction): a vector of
+        phases as ``rho -> diag(phase) rho diag(phase)^dag``, or a matrix ``u``
+        as ``rho -> u rho u^dag`` (a frame whose generator is not diagonal in
+        the state's basis, e.g. ``models.ats_two_well``).
     dims : tuple of int, optional
         Per-mode Hilbert dimensions; ``N = prod(dims)``, ``dim = N*N``.
         Inferred from ``Ham.dims`` if omitted.
@@ -94,6 +100,11 @@ class KrylovSchurLindblad:
         :meth:`set_tolerance`; :meth:`residual_check` can use its own.
     require_gpu : bool
         Raise if JAX has no GPU device.
+    ode_method : str
+        Adaptive ``dq.method`` integrating each block: ``"Tsit5"`` (default,
+        order 5) or ``"Dopri8"`` (order 8: fewer, costlier steps, which pays at
+        tight tolerances, where the step count rather than the matrix size sets
+        the cost of a small basis).
     """
 
     def __init__(
@@ -107,6 +118,7 @@ class KrylovSchurLindblad:
         rtol=1e-9,
         atol=1e-10,
         require_gpu=True,
+        ode_method="Tsit5",
     ):
         if require_gpu and not any(d.platform == "gpu" for d in jax.devices()):
             raise RuntimeError("JAX is not using a GPU.")
@@ -130,6 +142,7 @@ class KrylovSchurLindblad:
             None if output_phase is None else jnp.asarray(output_phase, dtype=COMPLEX)
         )
         self.T_block = T_block
+        self.ode_method = ode_method
         self.tsave = jnp.array([0.0, T_block], dtype=REAL)
 
         self._has_lindbladian = True
@@ -144,7 +157,8 @@ class KrylovSchurLindblad:
         No Lindbladian, no trace projection, no Hermitization: the Krylov
         vectors are plain vectors of length ``dim``. This is what the CPU test
         in ``tests/test_krylov_schur_cpu.py`` uses to check the restart algebra
-        against a dense matrix. :meth:`set_tolerance` is unavailable.
+        against a dense matrix. :meth:`set_tolerance` is unavailable;
+        :meth:`set_projector` with a vector works.
         """
         self = cls.__new__(cls)
         self.dims = None
@@ -157,7 +171,7 @@ class KrylovSchurLindblad:
         self._propagators = {}
         self.rtol = self.atol = None
         self._build_helpers()
-        self.propagate = jax.jit(apply)
+        self.propagate_raw = jax.jit(apply)
         self._build_expand()
         return self
 
@@ -173,11 +187,21 @@ class KrylovSchurLindblad:
 
         self.normalize = normalize
 
+        @jax.jit
+        def project(v, l, r):
+            # `l is None` (no projector) is static under jit: pytree structure
+            if l is None:
+                return v
+            return v - (jnp.vdot(l, v) / jnp.vdot(l, r)) * r
+
+        self._project = project
+
         if N is None:  # generic operator: no density-matrix structure
             self.vec = self.unvec = None
             self.id_vec = None
             self.project_traceless = jax.jit(lambda v: v)
             self.hermitize = jax.jit(lambda v: v)
+            self._projector = (None, None)
             return
 
         def vec(M):
@@ -201,19 +225,67 @@ class KrylovSchurLindblad:
         self.id_vec = id_vec
         self.project_traceless = project_traceless
         self.hermitize = hermitize
+        self._projector = (id_vec, id_vec)
+
+    def set_projector(self, r="trace", l=None):
+        """Choose the rank-one projector ``P`` of the iterated map ``P Phi P``.
+
+        ``P(v) = v - <l, v> / <l, r> r`` removes the component along ``r`` and
+        keeps the kernel of ``<l, .>``; ``l`` defaults to ``r`` (orthogonal
+        projector).
+
+        * ``r="trace"`` (default): the trace projection ``l = r = id_vec``,
+          for the bit-flip rate. No projector for a generic operator.
+        * ``r=q``: remove the bit-flip eigenvector ``q`` (unit norm, Hermitian,
+          traceless), for the steady state (``docs/steady_state_deflation.md``).
+          ``l`` = the left eigenvector gives the spectral projector of §8.
+        * ``r=None``: no projector; the raw ``Phi``.
+
+        The vectors reach the jitted expansion as data, so switching projector
+        does not recompile the propagator. The seed, the Krylov vectors, the
+        returned Ritz vector and :meth:`residual_check` all use the current
+        projector. A ``state`` from :meth:`solve` belongs to the projector it
+        was produced with.
+        """
+        if isinstance(r, str):
+            if r != "trace" or l is not None:
+                raise ValueError(f"r must be 'trace', None or a vector, got {r!r} (l={l!r})")
+            self._projector = (None, None) if self.id_vec is None else (self.id_vec, self.id_vec)
+            return
+        if r is None:
+            if l is not None:
+                raise ValueError("l given without r")
+            self._projector = (None, None)
+            return
+        r = jnp.asarray(r, dtype=COMPLEX)
+        l = r if l is None else jnp.asarray(l, dtype=COMPLEX)
+        if r.shape != (self.dim,) or l.shape != (self.dim,):
+            raise ValueError(f"r and l must have shape ({self.dim},), got {r.shape} and {l.shape}")
+        overlap = abs(complex(jnp.vdot(l, r)))
+        if overlap < 1e-12 * float(jnp.linalg.norm(l) * jnp.linalg.norm(r)):
+            raise ValueError(f"l is orthogonal to r (<l, r> = {overlap:.1e}): no projector")
+        self._projector = (l, r)
+
+    def project(self, v):
+        """The current projector (:meth:`set_projector`) applied to ``v``."""
+        return self._project(jnp.asarray(v, dtype=COMPLEX), *self._projector)
 
     def make_x0(self, seed=0):
-        """Random Hermitian traceless seed (Ginibre matrix, hermitized)."""
+        """Random Hermitian traceless seed (Ginibre matrix, hermitized).
+
+        For the bit-flip rate. A steady-state solve needs a seed with nonzero
+        trace: a traceless one never contains the eigenvalue-1 mode.
+        """
         rng = np.random.default_rng(seed)
         x0 = rng.normal(size=self.dim) + 1j * rng.normal(size=self.dim)
         x0 = jnp.asarray(x0, dtype=COMPLEX)
         return self.project_traceless(self.hermitize(x0))
 
     # ------------------------------------------------------------------ #
-    # Propagator P restricted to the traceless subspace                   #
+    # Raw one-block propagator Phi, and P Phi P                           #
     # ------------------------------------------------------------------ #
     def _make_propagator(self, rtol, atol):
-        """Jitted one-block propagator at the given integrator tolerances."""
+        """Jitted raw one-block propagator (no projection) at the given integrator tolerances."""
         if not self._has_lindbladian:
             raise RuntimeError(
                 "This solver wraps a generic operator (from_operator); it has "
@@ -222,14 +294,12 @@ class KrylovSchurLindblad:
         dims = self.dims
         Ham, jump_ops, jump_ops_LdL = self.Ham, self.jump_ops, self.jump_ops_LdL
         tsave = self.tsave
-        method = dq.method.Tsit5(rtol=rtol, atol=atol)
+        method = getattr(dq.method, self.ode_method)(rtol=rtol, atol=atol)
         vec, unvec = self.vec, self.unvec
-        project = self.project_traceless
         phase = self.output_phase
 
         @jax.jit
         def propagate(rho_vec):
-            rho_vec = project(rho_vec)
             rho0 = dq.asqarray(unvec(rho_vec), dims=dims)
             # `assume_hermitian` must be False: after the first restart the
             # Krylov vectors are complex combinations and no longer Hermitian.
@@ -253,9 +323,11 @@ class KrylovSchurLindblad:
                     assume_hermitian=False,
                 )
             rho_T = res.states[-1].to_jax()
-            if phase is not None:
+            if phase is not None and phase.ndim == 2:
+                rho_T = phase @ rho_T @ phase.conj().T
+            elif phase is not None:
                 rho_T = phase[:, None] * rho_T * jnp.conj(phase)[None, :]
-            return project(vec(rho_T))
+            return vec(rho_T)
 
         return propagate
 
@@ -274,29 +346,41 @@ class KrylovSchurLindblad:
         subspace, and the residual re-adjusts within the first cycle.
         """
         self.rtol, self.atol = float(rtol), float(atol)
-        self.propagate = self._get_propagator(rtol, atol)
+        self.propagate_raw = self._get_propagator(rtol, atol)
         self._build_expand()
+
+    def propagate(self, v):
+        """One block of ``P Phi P`` at the loop tolerance, with the current projector."""
+        return self.project(self.propagate_raw(self.project(v)))
+
+    def _raw_at(self, rtol, atol):
+        """The raw propagator at ``(rtol, atol)``, or at the loop tolerance if either is ``None``."""
+        if rtol is None or atol is None:
+            return self.propagate_raw
+        return self._get_propagator(rtol, atol)
 
     # ------------------------------------------------------------------ #
     # Arnoldi expansion of a Krylov-Schur decomposition (jitted)          #
     # ------------------------------------------------------------------ #
     def _build_expand(self):
-        propagate = self.propagate
-        project = self.project_traceless
+        propagate_raw = self.propagate_raw
+        project = self._project
 
         @functools.partial(jax.jit, static_argnames=("k", "m"))
-        def expand(Q, B, k, m):
+        def expand(Q, B, l, r, k, m):
             """Grow the decomposition from order ``k`` to order ``m``.
 
             On entry rows ``0..k`` of ``Q`` are filled (the ``k`` kept vectors
             plus the residual direction) and ``B[:k+1, :k]`` holds the kept
             block and its coupling row; everything else is zero. ``k = 0`` is
-            a plain Arnoldi start from ``Q[0]``.
+            a plain Arnoldi start from ``Q[0]``. ``l``, ``r``: the projector
+            (:meth:`set_projector`), passed as data so that changing it does
+            not recompile.
             """
 
             def body(j, state):
                 Q, B = state
-                v = propagate(Q[j])
+                v = project(propagate_raw(project(Q[j], l, r)), l, r)
                 # Two-pass classical Gram-Schmidt. Each pass is one GEMV against
                 # the whole basis; rows beyond j are zero and contribute nothing.
                 h1 = Q.conj() @ v
@@ -304,7 +388,7 @@ class KrylovSchurLindblad:
                 h2 = Q.conj() @ v
                 v = v - h2 @ Q
                 h = h1 + h2
-                v = project(v)
+                v = project(v, l, r)
                 beta = jnp.linalg.norm(v)
                 B = B.at[:, j].set(h)
                 B = B.at[j + 1, j].set(beta)
@@ -467,7 +551,7 @@ class KrylovSchurLindblad:
         else:
             if x0 is None:
                 raise ValueError("give x0 for a cold start or state to resume")
-            Q = Q.at[0].set(self.normalize(self.project_traceless(jnp.asarray(x0, dtype=COMPLEX))))
+            Q = Q.at[0].set(self.normalize(self.project(x0)))
             k_cur = 0
             n_apply = 0
 
@@ -476,7 +560,7 @@ class KrylovSchurLindblad:
         t_start = time.time()
         for cycle in range(max_cycles):
             t0 = time.time()
-            Q, B = self._expand(Q, B, k=k_cur, m=m)
+            Q, B = self._expand(Q, B, *self._projector, k=k_cur, m=m)
             B.block_until_ready()
             n_apply += m - k_cur
             t_expand = time.time() - t0
@@ -525,7 +609,7 @@ class KrylovSchurLindblad:
         x_ritz = Q[:m].T @ jnp.asarray(Z[:, idx], dtype=COMPLEX)
         if hermitize_ritz:
             x_ritz = self.hermitize(x_ritz)
-        x_ritz = self.normalize(self.project_traceless(x_ritz))
+        x_ritz = self.normalize(self.project(x_ritz))
 
         # Resumable state: the same truncation a further cycle would start from.
         Q_s, B_s, info_s = self.restart(Q, B, m, k, idx, theta, Z)
@@ -564,33 +648,58 @@ class KrylovSchurLindblad:
         x = Q[:m].T @ jnp.asarray(Z[:, idx], dtype=COMPLEX)
         if hermitize:
             x = self.hermitize(x)
-        x = self.normalize(self.project_traceless(x))
+        x = self.normalize(self.project(x))
         rho = None if self.N is None else dq.asqarray(self.unvec(x), dims=self.dims)
         return x, rho
 
     def residual_check(self, x_ritz, n_blocks=1, rtol=None, atol=None):
         """Rayleigh quotient and relative residual of ``x_ritz`` on ``P**n_blocks``.
 
-        ``P`` is applied ``n_blocks`` times in a row (with the trace projection
-        in between, which ``P`` preserves anyway). For a small rate this is
-        what makes ``1 - mu`` resolvable above the integrator tolerance: the
-        rate is ``-log(mu_n) / (n_blocks * T_block)``. Pass ``rtol``/``atol`` to
-        use a tighter integrator than the loop's (compiled once, cached).
+        ``P`` is applied ``n_blocks`` times in a row (with the current
+        projector in between, which ``P`` preserves anyway for the trace
+        projection). For a small rate this is what makes ``1 - mu`` resolvable
+        above the integrator tolerance: the rate is
+        ``-log(mu_n) / (n_blocks * T_block)``. Pass ``rtol``/``atol`` to use a
+        tighter integrator than the loop's (compiled once, cached).
         """
-        if rtol is None or atol is None:
-            propagate = self.propagate
-        else:
-            propagate = self._get_propagator(rtol, atol)
+        propagate = self._raw_at(rtol, atol)
         x = jnp.asarray(x_ritz, dtype=COMPLEX)
         Px = x
         for _ in range(int(n_blocks)):
-            Px = propagate(Px)
+            Px = self.project(propagate(self.project(Px)))
         mu = jnp.vdot(x, Px) / jnp.vdot(x, x)
         res_rel = jnp.linalg.norm(Px - mu * x) / (jnp.abs(mu) * jnp.linalg.norm(x))
         return {
             "mu_RQ": mu,
             "res_rel": res_rel,
             "rate_RQ": self.rate_from_mu(mu, n_blocks=n_blocks),
+            "n_blocks": int(n_blocks),
+        }
+
+    def apply_raw(self, x, n_blocks=1, rtol=None, atol=None):
+        """``Phi**n_blocks x`` with the raw propagator: no projection, whatever the projector.
+
+        What a trace-one state needs (the trace projection would remove its
+        trace), e.g. the correction ``c`` of ``docs/steady_state_deflation.md``
+        §3. ``rtol``/``atol`` as in :meth:`residual_check`.
+        """
+        propagate = self._raw_at(rtol, atol)
+        Px = jnp.asarray(x, dtype=COMPLEX)
+        for _ in range(int(n_blocks)):
+            Px = propagate(Px)
+        return Px
+
+    def fixed_point_check(self, x, n_blocks=1, rtol=None, atol=None):
+        """Relative distance ``||Phi**n x - x|| / ||x||`` of ``x`` from a fixed point of the raw map.
+
+        The steady-state counterpart of :meth:`residual_check`. A long block
+        shows an error along a slow mode (``1 - mu**n`` grows with ``n``) that
+        one block hides under the integrator error.
+        """
+        x = jnp.asarray(x, dtype=COMPLEX)
+        Px = self.apply_raw(x, n_blocks=n_blocks, rtol=rtol, atol=atol)
+        return {
+            "res_rel": jnp.linalg.norm(Px - x) / jnp.linalg.norm(x),
             "n_blocks": int(n_blocks),
         }
 
