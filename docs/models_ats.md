@@ -99,14 +99,27 @@ nonlinearity they pass to it (`params["parity_protected"]` records which):
 |---|---|---|---|---|
 | `build_ats_hamiltonian_interaction` | `w_a` / `2 w_a` | `w_b` | `sin(phi_a + phi_b)` (`parity_protected=False`) | `interaction` |
 | `build_ats_parity_protected_hamiltonian_interaction` | `w_a` / `2 w_a` | `w_b` | `cos(phi_a) sin(phi_b)` | `parity_protected` |
-| `build_ats_hamiltonian_interaction_detuned` | `w_d/2 - shift_a D_a` / `w_d - shift_b D_b` | `w_d` | `sin(phi_a + phi_b)` | — |
+| `build_ats_cos_sin_4ej_hamiltonian_interaction` (`_split`: `integrate_resonant=True`) | `w_a` / `2 w_a` | `w_b` | `cos(phi_a) sin(phi_b)` with prefactor `4 E_J` instead of `2 E_J` | `cos_sin_4ej`, `cos_sin_4ej_split` |
+| `build_ats_hamiltonian_interaction_detuned` | `w_d/2 - shift_a D_a` / `w_d - shift_b D_b + delta_b` | `w_d` | `sin(phi_a + phi_b)` | `detuned` |
 | `build_ats_hamiltonian_interaction_compensated_shift` | `w_d/2 - D_a` / `w_d - D_b` (detuned at `1, 1`) | `w_d` | `sin(phi_a + phi_b)` | `compensated_shift` |
+
+`cos_sin_4ej` is the parity-protected builder at Josephson energy `2 E_J`: since `cos(x) sin(y)` and
+`sin(x + y)` share the `x^2 y` coefficient, its derived `g = 2 sin(eps_p) E_J phi_a^2 phi_b` is the true
+two-photon coupling, and `epsilon_d`, `kappa_2`, `kappa_1` follow it (`alpha_sq` stays `|alpha|^2`);
+`params["E_J"]` keeps the undoubled value, `params["ej_prefactor"] = 4.0` (numbers only in `params`: the
+pipelines cast every value). CPU check against a
+hand-written lab-frame Lindbladian: `tests/test_ats_cos_sin_cpu.py`. Sweep: `notebooks/sweeps/front_cos_sin_4ej.ipynb`.
 
 `D_a`, `D_b` (`_rwa_shifts`) are the second-order RWA shifts of the
 `sin(phi_a + phi_b)` nonlinearity (`notebooks/sympy_rwa_ats.ipynb`), so the
 detuned builders do not take `parity_protected`. The detuned block is
 `2*pi / (w_d/2)` whatever the shifts; at `shift_a = shift_b = 0` the detuned
-builder is the plain one at `w_a = w_d / 2`.
+builder is the plain one at `w_a = w_d / 2`. `delta_b` (default 0) detunes
+the bare buffer further, e.g. to put it back on resonance with the drive at a
+given cat size against the cat's cross-Kerr pull `a_c n`; with
+`integrate_resonant` and `keep_staircase` (passed through) and
+`shift_a = shift_b = delta_b = 0` it is `interaction_split`
+(`notebooks/sweeps/buffer_detuning_ats.ipynb`).
 
 ## 4. `transform_vectorized_state(x_vec, V_from, V_to)`
 

@@ -13,7 +13,9 @@ Three variants of the same driven, dissipative two-mode system (storage mode
   (for ``dq.mesolve_fast``), the per-block ``output_phase`` and the frame
   transformation ``V``, pairing with the extended ``ChebAr`` solver.
   ``parity_protected=True`` swaps the nonlinearity for
-  ``cos(phi_a) sin(phi_b)`` (:func:`build_ats_parity_protected_hamiltonian_interaction`).
+  ``cos(phi_a) sin(phi_b)`` (:func:`build_ats_parity_protected_hamiltonian_interaction`);
+  :func:`build_ats_cos_sin_4ej_hamiltonian_interaction` is that nonlinearity with
+  the prefactor ``4 E_J`` instead of ``2 E_J``.
 - :func:`build_ats_hamiltonian_interaction_detuned` — the same, driven at
   ``w_d`` with the bare frequencies detuned by multiples of the second-order
   RWA shifts; :func:`build_ats_hamiltonian_interaction_compensated_shift` is
@@ -254,7 +256,7 @@ def _rwa_shifts(g, Omega, phi_a, phi_b):
 
 def _interaction_frame_ops(
     *, n_a, n_b, w_a, w_b, w_d, epsilon_d, kappa_1, kappa_b, E_J, phi_a, phi_b,
-    epsilon_p, T_block, parity_protected,
+    epsilon_p, T_block, parity_protected, integrate_resonant=False, keep_staircase=None,
 ):
     """Operators shared by every interaction-frame builder.
 
@@ -265,6 +267,25 @@ def _interaction_frame_ops(
     (``N`` from :func:`_nonlinear_op`) and writes the drive
     ``epsilon_d cos(w_d t) (b + b^dag)`` and the jump operators
     ``[sqrt(kappa_1) a, sqrt(kappa_b) b]`` in its interaction frame.
+
+    With ``integrate_resonant``, the frame is instead
+    ``H_F = H_s + 2 E_J sin(epsilon_p) N_0``, with ``N_0`` the resonant part of
+    ``N`` (its matrix elements between Fock states of equal ``n_a + 2 n_b``:
+    the exchange ``a² b† + h.c.`` with its photon-number dressing; ``N`` has
+    odd powers only, so ``N_0`` has no diagonal), and ``-2 E_J sin(epsilon_p) N_0``
+    is integrated with the drive. The split is exact: only which part of
+    ``H_s`` the integrator sees changes.
+
+    With ``keep_staircase`` (a sequence of length ``n_a``), only the frame's
+    eigenvectors whose dominant Fock label ``(n_a, n_b)`` has
+    ``n_b < keep_staircase[n_a]`` are kept: the state lives in that subset of
+    the eigenbasis, which the frame leaves invariant, so the time dependence
+    stays an element-wise phase and the end-of-block phases stay exact. The
+    operators are restricted to it (Galerkin), ``L†L`` built from the restricted
+    jumps, the dims become ``(k, 1)`` and ``V`` is returned restricted to the
+    kept columns (``(n_a n_b, k)``): ``V rho V†`` is still the Fock-basis state,
+    and the dominant Fock state of each column labels the kept eigenvectors
+    (``models.staircase``).
 
     Returns ``(H_I, jump_ops_I, jump_ops_LdL_I, output_phase, V)``; see
     :func:`build_ats_hamiltonian_interaction`.
@@ -284,7 +305,20 @@ def _interaction_frame_ops(
 
     Hs_mat = H_s.to_numpy()
     Hs_mat = 0.5 * (Hs_mat + Hs_mat.conj().T)  # symmetrize numerically
-    lam, V = np.linalg.eigh(Hs_mat)  # H_s = V diag(lam) V^dag
+    if integrate_resonant:
+        E = (np.arange(n_a)[:, None] + 2 * np.arange(n_b)[None, :]).ravel()  # n_a + 2 n_b
+        N0 = non_linear_op.to_numpy() * (E[:, None] == E[None, :])
+        N0 = 0.5 * (N0 + N0.conj().T)
+        Hs_mat = Hs_mat + 2 * E_J * np.sin(epsilon_p) * N0  # the frame H_F
+    lam, V = np.linalg.eigh(Hs_mat)  # H_s (or H_F) = V diag(lam) V^dag
+    dims = (n_a, n_b)
+    if keep_staircase is not None:
+        if len(keep_staircase) != n_a:
+            raise ValueError(f"keep_staircase has {len(keep_staircase)} entries, n_a = {n_a}")
+        dominant = np.argmax(np.abs(V) ** 2, axis=0)  # dominant Fock state of each eigenvector
+        keep = (dominant % n_b) < np.asarray(keep_staircase)[dominant // n_b]
+        V, lam = V[:, keep], lam[keep]
+        dims = (int(keep.sum()), 1)
     Vd = V.conj().T
 
     a_bar = jnp.array(Vd @ a_tot.to_numpy() @ V)  # fixed, built once
@@ -292,17 +326,25 @@ def _interaction_frame_ops(
     Delta = jnp.array(lam[:, None] - lam[None, :])  # fixed, built once
 
     def a_tilde_fn(t):
-        return dq.asqarray(a_bar * jnp.exp(1j * Delta * t), dims=(n_a, n_b))
+        return dq.asqarray(a_bar * jnp.exp(1j * Delta * t), dims=dims)
 
     def b_tilde_fn(t):
-        return dq.asqarray(b_bar * jnp.exp(1j * Delta * t), dims=(n_a, n_b))
+        return dq.asqarray(b_bar * jnp.exp(1j * Delta * t), dims=dims)
 
     a_tilde = dq.timecallable(a_tilde_fn)
     b_tilde = dq.timecallable(b_tilde_fn)
 
-    def H_drive_I_fn(t):
-        bt = b_tilde_fn(t)
-        return epsilon_d * jnp.cos(w_d * t) * (bt + dq.dag(bt))
+    if integrate_resonant:
+        N0_bar = jnp.array(-2 * E_J * np.sin(epsilon_p) * (Vd @ N0 @ V))  # fixed, built once
+
+        def H_drive_I_fn(t):
+            bt = b_tilde_fn(t)
+            resonant = dq.asqarray(N0_bar * jnp.exp(1j * Delta * t), dims=dims)
+            return epsilon_d * jnp.cos(w_d * t) * (bt + dq.dag(bt)) + resonant
+    else:
+        def H_drive_I_fn(t):
+            bt = b_tilde_fn(t)
+            return epsilon_d * jnp.cos(w_d * t) * (bt + dq.dag(bt))
 
     H_I = dq.timecallable(H_drive_I_fn)
     jump_ops_I = [jnp.sqrt(kappa_1) * a_tilde, jnp.sqrt(kappa_b) * b_tilde]
@@ -311,10 +353,10 @@ def _interaction_frame_ops(
     b_dag_b_bar = b_bar.conj().T @ b_bar
 
     def a_dag_a_tilde_fn(t):
-        return dq.asqarray(a_dag_a_bar * jnp.exp(1j * Delta * t), dims=(n_a, n_b))
+        return dq.asqarray(a_dag_a_bar * jnp.exp(1j * Delta * t), dims=dims)
 
     def b_dag_b_tilde_fn(t):
-        return dq.asqarray(b_dag_b_bar * jnp.exp(1j * Delta * t), dims=(n_a, n_b))
+        return dq.asqarray(b_dag_b_bar * jnp.exp(1j * Delta * t), dims=dims)
 
     a_dag_a_tilde = dq.timecallable(a_dag_a_tilde_fn)
     b_dag_b_tilde = dq.timecallable(b_dag_b_tilde_fn)
@@ -338,12 +380,17 @@ def build_ats_hamiltonian_interaction(
     epsilon_p=0.1,
     n_periods=1,
     parity_protected=False,
+    integrate_resonant=False,
+    keep_staircase=None,
 ):
     """Build the driven full-ATS Lindbladian in the interaction frame.
 
     Resonant: ``w_b = 2 w_a``, driven at ``w_b``. ``parity_protected``
     switches the nonlinearity to ``cos(phi_a) sin(phi_b)`` (see
-    :func:`_nonlinear_op`).
+    :func:`_nonlinear_op`). ``integrate_resonant`` takes the resonant part of
+    the nonlinearity out of the frame and integrates it with the drive, and
+    ``keep_staircase`` keeps a subset of the frame's eigenvectors (see
+    :func:`_interaction_frame_ops`).
 
     Returns
     -------
@@ -371,18 +418,56 @@ def build_ats_hamiltonian_interaction(
         alpha_sq, w_a, kappa_b, E_J, phi_a, phi_b, epsilon_p, n_periods
     )
     params["parity_protected"] = parity_protected
+    params["integrate_resonant"] = integrate_resonant
     ops = _interaction_frame_ops(
         n_a=n_a, n_b=n_b, w_a=w_a, w_b=params["w_b"], w_d=params["w_d"],
         epsilon_d=params["epsilon_d"], kappa_1=params["kappa_1"], kappa_b=kappa_b,
         E_J=E_J, phi_a=phi_a, phi_b=phi_b, epsilon_p=epsilon_p, T_block=T_block,
-        parity_protected=parity_protected,
+        parity_protected=parity_protected, integrate_resonant=integrate_resonant,
+        keep_staircase=keep_staircase,
     )
+    params["k_kept"] = int(len(ops[3]))  # basis size the state lives in (n_a n_b unless pruned)
     return (*ops, T_block, params)
 
 
 def build_ats_parity_protected_hamiltonian_interaction(**kwargs):
     """:func:`build_ats_hamiltonian_interaction` with ``parity_protected=True``."""
     return build_ats_hamiltonian_interaction(parity_protected=True, **kwargs)
+
+
+def build_ats_cos_sin_4ej_hamiltonian_interaction(E_J=E_J, **kwargs):
+    """The ``cos(phi_a) sin(phi_b)`` nonlinearity with twice the Josephson prefactor of the full ATS:
+
+        H_s = w_a a^dag a + w_b b^dag b - 4 E_J sin(epsilon_p) [cos(phi_a) sin(phi_b) - phi_b]
+
+    in place of ``- 2 E_J sin(epsilon_p) [sin(phi_a + phi_b) - phi_a - phi_b]``. This is
+    :func:`build_ats_hamiltonian_interaction` with ``parity_protected=True`` at Josephson
+    energy ``2 E_J``. The ``x^2 y`` coefficient of ``cos(x) sin(y)`` is that of
+    ``sin(x + y)`` (both ``-1/2``), so the derived ``g = sin(epsilon_p) (2 E_J) phi_a^2 phi_b``
+    is the true two-photon coupling of this model, twice the full ATS's at equal
+    ``epsilon_p``. ``epsilon_d = 2 alpha_sq g``, ``kappa_2`` and ``kappa_1`` follow it, so
+    ``alpha_sq`` stays ``|alpha|^2``. ``params["E_J"]`` is the ``E_J`` passed here, not the
+    doubled one, and ``params["ej_prefactor"] = 4.0`` marks the model (numbers only: the
+    pipelines cast every ``params`` value to a number). Other keywords
+    (``integrate_resonant``, ``keep_staircase``, ...) go to the wrapped builder.
+    """
+    if "parity_protected" in kwargs:
+        raise TypeError("cos_sin_4ej fixes parity_protected=True")
+    ops = build_ats_hamiltonian_interaction(parity_protected=True, E_J=2 * E_J, **kwargs)
+    ops[-1].update(E_J=E_J, ej_prefactor=4.0)
+    return ops
+
+
+def build_ats_cos_sin_4ej_hamiltonian_interaction_split(**kwargs):
+    """:func:`build_ats_cos_sin_4ej_hamiltonian_interaction` with ``integrate_resonant=True``."""
+    return build_ats_cos_sin_4ej_hamiltonian_interaction(integrate_resonant=True, **kwargs)
+
+
+def build_ats_hamiltonian_interaction_split(**kwargs):
+    """:func:`build_ats_hamiltonian_interaction` with ``integrate_resonant=True``:
+    the frame is the static Hamiltonian minus the resonant part of the
+    nonlinearity, which is integrated with the drive."""
+    return build_ats_hamiltonian_interaction(integrate_resonant=True, **kwargs)
 
 
 def build_ats_hamiltonian_interaction_detuned(
@@ -398,6 +483,9 @@ def build_ats_hamiltonian_interaction_detuned(
     phi_b=PHI_B,
     epsilon_p=0.1,
     n_periods=1,
+    delta_b=0.0,
+    integrate_resonant=False,
+    keep_staircase=None,
 ):
     """Build the driven full-ATS Lindbladian in the interaction frame, with the
     bare frequencies detuned by multiples of the second-order RWA shifts.
@@ -416,6 +504,14 @@ def build_ats_hamiltonian_interaction_detuned(
     shifts. Full-ATS nonlinearity only: the shifts are not those of the
     parity-protected one.
 
+    ``delta_b`` (angular, like the frequencies) moves the bare buffer further,
+    ``w_b = w_d - shift_b * D_b + delta_b``: the buffer is pulled down by the
+    cat's cross-Kerr, ``a_c n_a`` with ``a_c = 2 chi phi_a^2 phi_b^2``, so
+    ``delta_b = a_c n`` (with ``shift_b = 1``) puts it back on resonance at
+    ``n`` memory photons (``scripts/buffer_detuning_compensation.py``).
+    ``integrate_resonant`` and ``keep_staircase`` are those of
+    :func:`build_ats_hamiltonian_interaction`.
+
     Returns
     -------
     Same 7-tuple as :func:`build_ats_hamiltonian_interaction`. ``params``
@@ -430,15 +526,18 @@ def build_ats_hamiltonian_interaction_detuned(
     )
     D_a, D_b = _rwa_shifts(params["g"], Omega, phi_a, phi_b)
     w_a = Omega - shift_a * D_a
-    w_b = w_d - shift_b * D_b
+    w_b = w_d - shift_b * D_b + delta_b
     params.update(w_a=w_a, w_b=w_b, D_a=D_a, D_b=D_b, shift_a=shift_a,
-                  shift_b=shift_b, parity_protected=False)
+                  shift_b=shift_b, delta_b=delta_b, parity_protected=False,
+                  integrate_resonant=integrate_resonant)
     ops = _interaction_frame_ops(
         n_a=n_a, n_b=n_b, w_a=w_a, w_b=w_b, w_d=w_d,
         epsilon_d=params["epsilon_d"], kappa_1=params["kappa_1"], kappa_b=kappa_b,
         E_J=E_J, phi_a=phi_a, phi_b=phi_b, epsilon_p=epsilon_p, T_block=T_block,
-        parity_protected=False,
+        parity_protected=False, integrate_resonant=integrate_resonant,
+        keep_staircase=keep_staircase,
     )
+    params["k_kept"] = int(len(ops[3]))  # basis size the state lives in (n_a n_b unless pruned)
     return (*ops, T_block, params)
 
 
@@ -501,10 +600,14 @@ HAMILTONIANS = {
     "lab": _fock_frame(build_ats_hamiltonian),
     "rotating": _fock_frame(build_ats_hamiltonian_rotating),
     "interaction": _interaction_frame(build_ats_hamiltonian_interaction),
+    "interaction_split": _interaction_frame(build_ats_hamiltonian_interaction_split),
     "parity_protected": _interaction_frame(
         build_ats_parity_protected_hamiltonian_interaction
     ),
     "compensated_shift": _interaction_frame(
         build_ats_hamiltonian_interaction_compensated_shift
     ),
+    "detuned": _interaction_frame(build_ats_hamiltonian_interaction_detuned),
+    "cos_sin_4ej": _interaction_frame(build_ats_cos_sin_4ej_hamiltonian_interaction),
+    "cos_sin_4ej_split": _interaction_frame(build_ats_cos_sin_4ej_hamiltonian_interaction_split),
 }

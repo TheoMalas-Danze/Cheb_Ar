@@ -58,10 +58,11 @@ def transform_vectorized_state(x_vec, V_from, V_to):
     sweep point from the previous point's Ritz vector when the static
     Hamiltonian — hence its eigenbasis — changes along the sweep (e.g. an
     ``epsilon_p`` sweep; for an ``alpha_sq`` sweep the basis is unchanged and
-    this reduces to the identity).
+    this reduces to the identity). ``V_from`` and ``V_to`` may be rectangular
+    (``(N, k)``, a subset of an eigenbasis, e.g. a ``keep_staircase`` model).
     """
-    N = V_from.shape[0]
-    rho = np.asarray(x_vec).reshape((N, N), order="F")
+    k = V_from.shape[1]  # the basis x_vec is written in (V may be rectangular: a pruned eigenbasis)
+    rho = np.asarray(x_vec).reshape((k, k), order="F")
     rho_lab = V_from @ rho @ V_from.conj().T
     rho_to = V_to.conj().T @ rho_lab @ V_to
     return jnp.array(rho_to.reshape(-1, order="F"))
